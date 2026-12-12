@@ -1,0 +1,6 @@
+{
+  "name": "Proctor Agent",
+  "description": "Privacy-first university proctor console for managing allotted student roll ranges, parent communications, and polls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
