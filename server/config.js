@@ -21,6 +21,10 @@ export function loadConfig(overrides = {}) {
     overrides.twilioAuthToken ?? process.env.TWILIO_AUTH_TOKEN ?? '';
   const twilioWhatsappFrom =
     overrides.twilioWhatsappFrom ?? process.env.TWILIO_WHATSAPP_FROM ?? '';
+  const androidSmsGatewayUrl =
+    overrides.androidSmsGatewayUrl ?? process.env.ANDROID_SMS_GATEWAY_URL ?? '';
+  const androidSmsGatewayToken =
+    overrides.androidSmsGatewayToken ?? process.env.ANDROID_SMS_GATEWAY_TOKEN ?? '';
   const whatsappProvider = (
     overrides.whatsappProvider ??
     process.env.WHATSAPP_PROVIDER ??
@@ -42,5 +46,7 @@ export function loadConfig(overrides = {}) {
     twilioAccountSid,
     twilioAuthToken,
     twilioWhatsappFrom,
+    androidSmsGatewayUrl,
+    androidSmsGatewayToken,
   };
 }

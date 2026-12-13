@@ -314,12 +314,18 @@ export function isWhatsAppConfigured(config) {
       config.twilioAccountSid && config.twilioAuthToken && config.twilioWhatsappFrom
     );
   }
+  if (config.whatsappProvider === 'android_sms') {
+    return Boolean(config.androidSmsGatewayUrl);
+  }
   return Boolean(config.whatsappToken && config.whatsappPhoneNumberId);
 }
 
 export function getMissingWhatsAppCredentialsError(config) {
   if (config?.whatsappProvider === 'twilio') {
     return 'Live WhatsApp sending requires TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_WHATSAPP_FROM in .env.';
+  }
+  if (config?.whatsappProvider === 'android_sms') {
+    return 'Live SMS sending requires ANDROID_SMS_GATEWAY_URL in .env.';
   }
   return 'Live WhatsApp sending requires WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID in .env.';
 }
@@ -433,12 +439,101 @@ export async function sendTwilioWhatsAppMessage({
   }
 }
 
+export async function sendAndroidSmsGatewayMessage({
+  gatewayUrl,
+  token = '',
+  to,
+  body,
+  timeoutMs = 10000,
+  fetchFn = fetch,
+}) {
+  const cleanUrl = String(gatewayUrl || '').trim();
+  if (!cleanUrl) {
+    return {
+      ok: false,
+      windowError: false,
+      errorCode: 0,
+      errorMessage: 'ANDROID_SMS_GATEWAY_URL is not configured.',
+    };
+  }
+
+  const digits = formatWhatsAppRecipient(to);
+  if (!digits) {
+    return {
+      ok: false,
+      windowError: false,
+      errorCode: 0,
+      errorMessage: 'Invalid recipient phone number.',
+    };
+  }
+  const normalizedPhone = `+${digits}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const headers = {
+      'Content-Type': 'application/json',
+    };
+    if (token) {
+      headers.Authorization = String(token).trim();
+    }
+
+    const response = await fetchFn(cleanUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        to: normalizedPhone,
+        message: String(body || ''),
+      }),
+      signal: controller.signal,
+    });
+
+    if (response.ok) {
+      return {
+        ok: true,
+        messageId: `sms_${Date.now()}_${digits.slice(-4)}`,
+      };
+    }
+
+    const errText = await response.text().catch(() => '');
+    return {
+      ok: false,
+      windowError: false,
+      errorCode: response.status,
+      errorMessage: (errText || `Android SMS Gateway returned HTTP ${response.status}.`).slice(0, 240),
+    };
+  } catch (err) {
+    const isTimeout = err?.name === 'AbortError';
+    return {
+      ok: false,
+      windowError: false,
+      errorCode: 0,
+      errorMessage: isTimeout
+        ? 'Android SMS Gateway request timed out.'
+        : 'Could not reach Android SMS Gateway. Ensure your phone and PC are on the same Wi-Fi and the app is running.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function sendConfiguredWhatsAppText({ config, to, body, fetchFn = fetch }) {
   if (config?.whatsappProvider === 'twilio') {
     return sendTwilioWhatsAppMessage({
       accountSid: config.twilioAccountSid,
       authToken: config.twilioAuthToken,
       from: config.twilioWhatsappFrom,
+      to,
+      body,
+      fetchFn,
+    });
+  }
+
+  if (config?.whatsappProvider === 'android_sms') {
+    return sendAndroidSmsGatewayMessage({
+      gatewayUrl: config.androidSmsGatewayUrl,
+      token: config.androidSmsGatewayToken,
       to,
       body,
       fetchFn,
@@ -469,6 +564,17 @@ export async function sendConfiguredWhatsAppPoll({
       accountSid: config.twilioAccountSid,
       authToken: config.twilioAuthToken,
       from: config.twilioWhatsappFrom,
+      to,
+      body: formattedBody,
+      fetchFn,
+    });
+  }
+
+  if (config?.whatsappProvider === 'android_sms') {
+    const formattedBody = formatTwilioPollBody({ bodyText, options });
+    return sendAndroidSmsGatewayMessage({
+      gatewayUrl: config.androidSmsGatewayUrl,
+      token: config.androidSmsGatewayToken,
       to,
       body: formattedBody,
       fetchFn,
