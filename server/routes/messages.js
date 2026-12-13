@@ -3,7 +3,11 @@ import { getOwnedStudentsForProctor } from '../lib/agentTools.js';
 import { isRollOwnedByRanges } from '../lib/rollNumbers.js';
 import { validateParentPhone } from '../lib/phone.js';
 import { maskPhone } from '../lib/mask.js';
-import { sendWhatsAppTextMessage } from '../lib/whatsapp.js';
+import {
+  getMissingWhatsAppCredentialsError,
+  isWhatsAppConfigured,
+  sendConfiguredWhatsAppText,
+} from '../lib/whatsapp.js';
 import {
   buildPreviewRecipients,
   computeApprovalHash,
@@ -377,10 +381,10 @@ export function createMessagesRouter({ db, config, requireAuth, whatsappOptions 
       });
     }
 
-    // 5B. Live Meta WhatsApp Cloud API mode (DRY_RUN=false)
-    if (!config.whatsappToken || !config.whatsappPhoneNumberId) {
+    // 5B. Live WhatsApp sending (Meta or Twilio, DRY_RUN=false)
+    if (!isWhatsAppConfigured(config)) {
       return res.status(503).json({
-        error: 'Live WhatsApp sending requires WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID in .env.',
+        error: getMissingWhatsAppCredentialsError(config),
       });
     }
 
@@ -457,10 +461,8 @@ export function createMessagesRouter({ db, config, requireAuth, whatsappOptions 
         continue;
       }
 
-      const sendOutcome = await sendWhatsAppTextMessage({
-        token: config.whatsappToken,
-        phoneNumberId: config.whatsappPhoneNumberId,
-        apiVersion: config.whatsappApiVersion,
+      const sendOutcome = await sendConfiguredWhatsAppText({
+        config,
         to: freshPhone.normalized,
         body: row.renderedText,
         fetchFn: whatsappOptions.fetchFn,
@@ -675,9 +677,9 @@ export function createMessagesRouter({ db, config, requireAuth, whatsappOptions 
       });
     }
 
-    if (!config.dryRun && (!config.whatsappToken || !config.whatsappPhoneNumberId)) {
+    if (!config.dryRun && !isWhatsAppConfigured(config)) {
       return res.status(503).json({
-        error: 'Live WhatsApp sending requires WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID in .env.',
+        error: getMissingWhatsAppCredentialsError(config),
       });
     }
 
@@ -719,10 +721,8 @@ export function createMessagesRouter({ db, config, requireAuth, whatsappOptions 
         );
       })();
     } else {
-      const sendOutcome = await sendWhatsAppTextMessage({
-        token: config.whatsappToken,
-        phoneNumberId: config.whatsappPhoneNumberId,
-        apiVersion: config.whatsappApiVersion,
+      const sendOutcome = await sendConfiguredWhatsAppText({
+        config,
         to: phoneCheck.normalized,
         body: renderedText,
         fetchFn: whatsappOptions.fetchFn,

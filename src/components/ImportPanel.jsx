@@ -1,17 +1,33 @@
 import { useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
   FileSpreadsheet,
   FolderOpen,
   Hash,
   Image as ImageIcon,
+  RotateCcw,
   ShieldAlert,
+  Sparkles,
   Upload,
   X,
   XCircle,
 } from 'lucide-react';
 import { apiRequest, apiUpload } from '../api/client.js';
+
+const IMPORT_ATTRIBUTE_OPTIONS = [
+  { key: 'roll_no', label: 'Roll Number', required: true },
+  { key: 'name', label: 'Student Name' },
+  { key: 'parent_name', label: 'Parent Name' },
+  { key: 'parent_phone', label: 'Parent Phone' },
+  { key: 'mid1_marks', label: 'Mid-1 Marks' },
+  { key: 'mid2_marks', label: 'Mid-2 Marks' },
+  { key: 'semester_results', label: 'Semester Results' },
+  { key: 'attendance', label: 'Attendance' },
+  { key: 'fee_due', label: 'Fee Due' },
+  { key: 'course_reg_status', label: 'Course Reg Status' },
+];
 
 const WHOLE_PAGE_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.zip'];
 
@@ -37,6 +53,12 @@ export default function ImportPanel({ ranges, onImportConfirmed, onGoToRanges })
   const [error, setError] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
 
+  // Import AI Assistant state
+  const [assistantPrompt, setAssistantPrompt] = useState('');
+  const [assistantLoading, setAssistantLoading] = useState(false);
+  const [selectedFields, setSelectedFields] = useState(null); // null = all attributes
+  const [assistantReply, setAssistantReply] = useState('');
+
   const requiresWholePageAck = selectedFiles.some(fileRequiresWholePageWarning);
 
   function handleFilesSelected(fileList) {
@@ -55,7 +77,7 @@ export default function ImportPanel({ ranges, onImportConfirmed, onGoToRanges })
     }
   }
 
-  async function runPreview(customMapping = null) {
+  async function runPreview(customMapping = null, fieldsOverride = selectedFields) {
     if (selectedFiles.length === 0) {
       setError('Choose a CSV, XLSX, DOCX, PDF, image, ZIP file, or folder first.');
       return;
@@ -91,6 +113,10 @@ export default function ImportPanel({ ranges, onImportConfirmed, onGoToRanges })
 
       if (customMapping) {
         formData.append('manualMapping', JSON.stringify(customMapping));
+      }
+
+      if (Array.isArray(fieldsOverride) && fieldsOverride.length > 0) {
+        formData.append('selectedFields', JSON.stringify(fieldsOverride));
       }
 
       const data = await apiUpload('/api/import/preview', formData);
@@ -184,6 +210,70 @@ export default function ImportPanel({ ranges, onImportConfirmed, onGoToRanges })
       setError(err.message);
     } finally {
       setSavingImport(false);
+    }
+  }
+
+  async function handleAssistantSubmit(event) {
+    event.preventDefault();
+    const instruction = assistantPrompt.trim();
+    if (!instruction) {
+      setError('Tell the assistant which attributes to take (e.g., "Only take student name, attendance, and mid-2 marks").');
+      return;
+    }
+
+    setError('');
+    setAssistantLoading(true);
+    try {
+      const res = await apiRequest('/api/import/assistant', {
+        method: 'POST',
+        body: JSON.stringify({
+          instruction,
+          headers: preview?.headers || [],
+        }),
+      });
+
+      const nextFields = Array.isArray(res.selectedFields) ? res.selectedFields : ['roll_no'];
+      setSelectedFields(nextFields);
+
+      const labelMap = new Map(IMPORT_ATTRIBUTE_OPTIONS.map((o) => [o.key, o.label]));
+      const chosenLabels = nextFields.map((k) => labelMap.get(k) || k).join(', ');
+      setAssistantReply(
+        `${res.summary ? `${res.summary} ` : ''}Extracting only: ${chosenLabels}.`
+      );
+
+      if (selectedFiles.length > 0 && (!requiresWholePageAck || acknowledgedWholePage)) {
+        await runPreview(null, nextFields);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAssistantLoading(false);
+    }
+  }
+
+  function toggleAttributeChip(fieldKey) {
+    if (fieldKey === 'roll_no') return;
+    const current = new Set(
+      selectedFields && selectedFields.length > 0
+        ? selectedFields
+        : IMPORT_ATTRIBUTE_OPTIONS.map((o) => o.key)
+    );
+    if (current.has(fieldKey)) {
+      current.delete(fieldKey);
+    } else {
+      current.add(fieldKey);
+    }
+    current.add('roll_no');
+    const next = [...current];
+    setSelectedFields(next.length === IMPORT_ATTRIBUTE_OPTIONS.length ? null : next);
+  }
+
+  function resetAttributeFilter() {
+    setSelectedFields(null);
+    setAssistantPrompt('');
+    setAssistantReply('');
+    if (selectedFiles.length > 0 && preview && (!requiresWholePageAck || acknowledgedWholePage)) {
+      runPreview(null, null);
     }
   }
 
@@ -315,6 +405,96 @@ export default function ImportPanel({ ranges, onImportConfirmed, onGoToRanges })
             {selectedFiles.length > 5 ? ` (+${selectedFiles.length - 5} more)` : ''}
           </div>
         )}
+
+        {/* Import AI Assistant: filter which attributes to extract from files/PDFs/folders */}
+        <div className="border border-blue-200 bg-blue-50/40 rounded-xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-blue-800 text-white flex items-center justify-center shrink-0">
+                <Bot className="w-4 h-4" aria-hidden="true" />
+              </div>
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Import AI Assistant — Attribute Filter
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Tell the assistant which attributes to take from your uploaded files, PDFs, or folders. Unselected fields are ignored so existing student data stays untouched.
+                </p>
+              </div>
+            </div>
+
+            {selectedFields && (
+              <button
+                type="button"
+                onClick={resetAttributeFilter}
+                className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md inline-flex items-center gap-1 self-start sm:self-auto whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                <span>All Attributes</span>
+              </button>
+            )}
+          </div>
+
+          <form onSubmit={handleAssistantSubmit} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              aria-label="Tell import assistant which attributes to extract"
+              value={assistantPrompt}
+              onChange={(e) => setAssistantPrompt(e.target.value)}
+              placeholder='e.g., "Take only student name, attendance, and mid-2 marks"'
+              className="flex-1 px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+            <button
+              type="submit"
+              disabled={assistantLoading || loadingPreview}
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-800 hover:bg-blue-900 disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {assistantLoading
+                  ? 'Applying...'
+                  : selectedFiles.length > 0
+                  ? 'Apply & Preview'
+                  : 'Apply Attributes'}
+              </span>
+            </button>
+          </form>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {IMPORT_ATTRIBUTE_OPTIONS.map((attr) => {
+              const isSelected = !selectedFields || selectedFields.includes(attr.key);
+              return (
+                <button
+                  key={attr.key}
+                  type="button"
+                  disabled={attr.required}
+                  onClick={() => toggleAttributeChip(attr.key)}
+                  title={
+                    attr.required
+                      ? 'Roll Number is always required to match your students'
+                      : `Click to ${isSelected ? 'exclude' : 'include'} ${attr.label}`
+                  }
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                    attr.required
+                      ? 'bg-slate-800 text-white border-slate-800 cursor-default'
+                      : isSelected
+                      ? 'bg-blue-100 text-blue-900 border-blue-300 hover:bg-blue-200 cursor-pointer'
+                      : 'bg-white text-slate-400 border-slate-200 hover:text-slate-600 cursor-pointer'
+                  }`}
+                >
+                  {attr.label}
+                  {attr.required ? ' (required)' : ''}
+                </button>
+              );
+            })}
+          </div>
+
+          {assistantReply && (
+            <div role="status" className="text-xs text-blue-950 bg-white border border-blue-200 rounded-lg px-3 py-2">
+              {assistantReply}
+            </div>
+          )}
+        </div>
 
         {requiresWholePageAck && (
           <div className="p-4 border border-amber-300 bg-amber-50/80 rounded-lg space-y-2.5">

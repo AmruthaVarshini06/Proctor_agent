@@ -4,7 +4,11 @@ import { ensureIdentityPrefix } from '../lib/draftValidator.js';
 import { isRollOwnedByRanges } from '../lib/rollNumbers.js';
 import { validateParentPhone } from '../lib/phone.js';
 import { maskPhone } from '../lib/mask.js';
-import { sendWhatsAppInteractivePoll } from '../lib/whatsapp.js';
+import {
+  getMissingWhatsAppCredentialsError,
+  isWhatsAppConfigured,
+  sendConfiguredWhatsAppPoll,
+} from '../lib/whatsapp.js';
 import {
   computeApprovalHash,
   computeDataFingerprint,
@@ -385,9 +389,9 @@ export function createPollsRouter({ db, config, requireAuth, whatsappOptions = {
       });
     }
 
-    if (!config.whatsappToken || !config.whatsappPhoneNumberId) {
+    if (!isWhatsAppConfigured(config)) {
       return res.status(503).json({
-        error: 'Live WhatsApp sending requires WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID in .env.',
+        error: getMissingWhatsAppCredentialsError(config),
       });
     }
 
@@ -441,10 +445,8 @@ export function createPollsRouter({ db, config, requireAuth, whatsappOptions = {
         continue;
       }
 
-      const outcome = await sendWhatsAppInteractivePoll({
-        token: config.whatsappToken,
-        phoneNumberId: config.whatsappPhoneNumberId,
-        apiVersion: config.whatsappApiVersion,
+      const outcome = await sendConfiguredWhatsAppPoll({
+        config,
         to: freshPhone.normalized,
         pollRecipientId: row.pollRecipientId,
         bodyText: renderedQuestion,

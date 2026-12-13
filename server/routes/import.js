@@ -14,7 +14,10 @@ import {
   isWholePageGeminiExt,
   unpackZipEntries,
 } from '../lib/archiveImport.js';
-import { extractStudentsFromDocumentWithGemini } from '../lib/gemini.js';
+import {
+  extractStudentsFromDocumentWithGemini,
+  parseImportAttributesWithGemini,
+} from '../lib/gemini.js';
 import { isRollOwnedByRanges } from '../lib/rollNumbers.js';
 import { validateParentPhone } from '../lib/phone.js';
 
@@ -74,6 +77,40 @@ function mapTableRowToCanonical(rawRow, colMapping) {
     }
   }
   return STUDENT_FIELDS.map((f) => record[f.key]);
+}
+
+function parseAllowedFieldsSet(rawSelectedFields) {
+  if (!rawSelectedFields) return null;
+  let parsed = rawSelectedFields;
+  if (typeof rawSelectedFields === 'string') {
+    try {
+      parsed = JSON.parse(rawSelectedFields);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+
+  const validKeys = new Set(STUDENT_FIELDS.map((f) => f.key));
+  const allowed = new Set(['roll_no']);
+  for (const item of parsed) {
+    const key = String(item || '').trim();
+    if (validKeys.has(key)) {
+      allowed.add(key);
+    }
+  }
+  return allowed;
+}
+
+function filterMappingByAllowedFields(mapping, allowedSet) {
+  if (!allowedSet) return mapping;
+  const filtered = {};
+  for (const [colIdx, fieldKey] of Object.entries(mapping || {})) {
+    if (allowedSet.has(fieldKey)) {
+      filtered[colIdx] = fieldKey;
+    }
+  }
+  return filtered;
 }
 
 export function createImportRouter({ db, config, requireAuth, geminiLimiter, geminiOptions = {} }) {
@@ -197,6 +234,7 @@ export function createImportRouter({ db, config, requireAuth, geminiLimiter, gem
           }
         }
 
+        const allowedFieldsSet = parseAllowedFieldsSet(req.body?.selectedFields);
         const existingStudents = selectStudents.all(req.proctor.id);
 
         // Single-file CSV / XLSX / DOCX preserves exact editable column mapping UI.
@@ -218,6 +256,10 @@ export function createImportRouter({ db, config, requireAuth, geminiLimiter, gem
             },
           });
 
+          const activeMapping = manualMapping
+            ? mappingResult.mapping
+            : filterMappingByAllowedFields(mappingResult.mapping, allowedFieldsSet);
+
           const rowMeta = rows.map(() => ({
             sourceFile: fileItem.originalname,
             fromImage: false,
@@ -226,7 +268,7 @@ export function createImportRouter({ db, config, requireAuth, geminiLimiter, gem
 
           const preview = buildImportPreview({
             rows,
-            mapping: mappingResult.mapping,
+            mapping: activeMapping,
             proctorRanges,
             existingStudents,
             rowMeta,
@@ -242,6 +284,7 @@ export function createImportRouter({ db, config, requireAuth, geminiLimiter, gem
               readyToSave: preview.counts.readyToSave,
               outOfRangeExcluded: preview.counts.outOfRange,
               geminiStatus: mappingResult.geminiStatus,
+              selectedFields: allowedFieldsSet ? [...allowedFieldsSet] : null,
             })
           );
 
@@ -259,8 +302,9 @@ export function createImportRouter({ db, config, requireAuth, geminiLimiter, gem
             fileWarnings: [],
             discardedNonOwnedCount: 0,
             availableFields: STUDENT_FIELDS,
+            selectedFields: allowedFieldsSet ? [...allowedFieldsSet] : null,
             headers,
-            mapping: mappingResult.mapping,
+            mapping: activeMapping,
             unfamiliarHeaders: mappingResult.unfamiliarHeaders,
             geminiUsed: mappingResult.geminiUsed,
             geminiStatus: mappingResult.geminiStatus,
@@ -289,6 +333,7 @@ export function createImportRouter({ db, config, requireAuth, geminiLimiter, gem
               buffer: fileItem.buffer,
               mimeType,
               filename: fileItem.originalname,
+              allowedFields: allowedFieldsSet ? [...allowedFieldsSet] : null,
               model: config.geminiModel,
               ...geminiOptions,
             });
@@ -319,12 +364,18 @@ export function createImportRouter({ db, config, requireAuth, geminiLimiter, gem
               }
 
               mergedRows.push(
-                STUDENT_FIELDS.map((f) => String(extracted[f.key] || '').trim())
+                STUDENT_FIELDS.map((f) =>
+                  !allowedFieldsSet || allowedFieldsSet.has(f.key)
+                    ? String(extracted[f.key] || '').trim()
+                    : ''
+                )
               );
               mergedMeta.push({
                 sourceFile: fileItem.originalname,
                 fromImage: true,
-                uncertainFields: extracted.uncertain_fields || [],
+                uncertainFields: (extracted.uncertain_fields || []).filter(
+                  (uf) => !allowedFieldsSet || allowedFieldsSet.has(uf)
+                ),
               });
               if (ownership.valid && ownership.owned) {
                 ownedCount += 1;
@@ -361,8 +412,13 @@ export function createImportRouter({ db, config, requireAuth, geminiLimiter, gem
                 ];
               }
 
+              const activeFileMapping = filterMappingByAllowedFields(
+                mappingResult.mapping,
+                allowedFieldsSet
+              );
+
               for (const rawRow of rows) {
-                mergedRows.push(mapTableRowToCanonical(rawRow, mappingResult.mapping));
+                mergedRows.push(mapTableRowToCanonical(rawRow, activeFileMapping));
                 mergedMeta.push({
                   sourceFile: fileItem.originalname,
                   fromImage: false,
@@ -427,6 +483,7 @@ export function createImportRouter({ db, config, requireAuth, geminiLimiter, gem
           fileWarnings,
           discardedNonOwnedCount,
           availableFields: STUDENT_FIELDS,
+          selectedFields: allowedFieldsSet ? [...allowedFieldsSet] : null,
           headers: canonicalHeaders,
           mapping: canonicalMapping,
           unfamiliarHeaders,
@@ -440,6 +497,37 @@ export function createImportRouter({ db, config, requireAuth, geminiLimiter, gem
       }
     }
   );
+
+  router.post('/assistant', geminiLimiter, async (req, res) => {
+    const instruction = typeof req.body?.instruction === 'string' ? req.body.instruction.trim() : '';
+    const headers = Array.isArray(req.body?.headers) ? req.body.headers : [];
+
+    if (!instruction) {
+      return res.status(400).json({ error: 'Tell the assistant which attributes you want to take.' });
+    }
+
+    const result = await parseImportAttributesWithGemini({
+      instruction,
+      headers,
+      model: config.geminiModel,
+      ...geminiOptions,
+    });
+
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error });
+    }
+
+    insertAudit.run(
+      req.proctor.id,
+      'IMPORT_ASSISTANT_APPLIED',
+      JSON.stringify({
+        selectedFields: result.selectedFields,
+        usedGemini: Boolean(result.usedGemini),
+      })
+    );
+
+    return res.json(result);
+  });
 
   router.post('/confirm', (req, res) => {
     const incomingRows = Array.isArray(req.body?.rows) ? req.body.rows : [];

@@ -5,6 +5,7 @@ import {
   createRequireAuth,
   createWebhookRateLimiter,
 } from './middleware/auth.js';
+import { isWhatsAppConfigured } from './lib/whatsapp.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createProctorRouter } from './routes/proctor.js';
 import { createImportRouter } from './routes/import.js';
@@ -40,7 +41,8 @@ export function createApp({
     res.json({
       ok: true,
       dryRun: config.dryRun,
-      whatsappConfigured: Boolean(config.whatsappToken && config.whatsappPhoneNumberId),
+      whatsappProvider: config.whatsappProvider || 'meta',
+      whatsappConfigured: isWhatsAppConfigured(config),
     });
   });
 

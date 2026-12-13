@@ -306,3 +306,183 @@ export async function sendWhatsAppInteractivePoll({
     clearTimeout(timer);
   }
 }
+
+export function isWhatsAppConfigured(config) {
+  if (!config) return false;
+  if (config.whatsappProvider === 'twilio') {
+    return Boolean(
+      config.twilioAccountSid && config.twilioAuthToken && config.twilioWhatsappFrom
+    );
+  }
+  return Boolean(config.whatsappToken && config.whatsappPhoneNumberId);
+}
+
+export function getMissingWhatsAppCredentialsError(config) {
+  if (config?.whatsappProvider === 'twilio') {
+    return 'Live WhatsApp sending requires TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_WHATSAPP_FROM in .env.';
+  }
+  return 'Live WhatsApp sending requires WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID in .env.';
+}
+
+export function formatTwilioWhatsAppAddress(phone) {
+  const trimmed = String(phone || '').trim();
+  if (!trimmed) return '';
+  const withoutPrefix = trimmed.replace(/^whatsapp:/i, '').trim();
+  const digits = withoutPrefix.replace(/[^\d]/g, '');
+  if (!digits) return '';
+  return `whatsapp:+${digits}`;
+}
+
+export function formatTwilioPollBody({ bodyText, options }) {
+  const safeBody = String(bodyText || '').trim();
+  const safeOptions = Array.isArray(options) ? options.slice(0, 10) : [];
+  const optionLines = safeOptions.map((opt, idx) => `${idx + 1}. ${String(opt).trim()}`);
+  return `${safeBody}\n\nReply with an option number:\n${optionLines.join('\n')}`;
+}
+
+export async function sendTwilioWhatsAppMessage({
+  accountSid,
+  authToken,
+  from,
+  to,
+  body,
+  timeoutMs = 10000,
+  fetchFn = fetch,
+}) {
+  if (!accountSid || !authToken || !from) {
+    return {
+      ok: false,
+      windowError: false,
+      errorCode: 0,
+      errorMessage:
+        'Twilio credentials (TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_WHATSAPP_FROM) are not configured.',
+    };
+  }
+
+  const fromAddr = formatTwilioWhatsAppAddress(from);
+  const toAddr = formatTwilioWhatsAppAddress(to);
+  if (!fromAddr || !toAddr) {
+    return {
+      ok: false,
+      windowError: false,
+      errorCode: 0,
+      errorMessage: 'Invalid sender or recipient WhatsApp phone number.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const url = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`;
+    const authHeader = Buffer.from(`${accountSid}:${authToken}`, 'utf8').toString('base64');
+    const formBody = new URLSearchParams({
+      From: fromAddr,
+      To: toAddr,
+      Body: String(body || ''),
+    });
+
+    const response = await fetchFn(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${authHeader}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: formBody.toString(),
+      signal: controller.signal,
+    });
+
+    let data = {};
+    try {
+      data = await response.json();
+    } catch {
+      data = {};
+    }
+
+    if (response.ok && data?.sid) {
+      return {
+        ok: true,
+        messageId: String(data.sid),
+      };
+    }
+
+    const code = Number(data?.code || 0);
+    const rawMsg = String(data?.message || 'Twilio WhatsApp delivery failed.');
+    const isWindowError = code === 63016 || rawMsg.toLowerCase().includes('freeform');
+
+    return {
+      ok: false,
+      windowError: isWindowError,
+      errorCode: code,
+      errorMessage: isWindowError
+        ? 'Twilio 24-hour sandbox window expired for this recipient. Ask them to re-send "join <code-word>" to your Twilio Sandbox number.'
+        : rawMsg.slice(0, 240),
+    };
+  } catch (err) {
+    const isTimeout = err?.name === 'AbortError';
+    return {
+      ok: false,
+      windowError: false,
+      errorCode: 0,
+      errorMessage: isTimeout
+        ? 'Twilio API request timed out.'
+        : 'Network error while contacting Twilio API.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function sendConfiguredWhatsAppText({ config, to, body, fetchFn = fetch }) {
+  if (config?.whatsappProvider === 'twilio') {
+    return sendTwilioWhatsAppMessage({
+      accountSid: config.twilioAccountSid,
+      authToken: config.twilioAuthToken,
+      from: config.twilioWhatsappFrom,
+      to,
+      body,
+      fetchFn,
+    });
+  }
+
+  return sendWhatsAppTextMessage({
+    token: config?.whatsappToken,
+    phoneNumberId: config?.whatsappPhoneNumberId,
+    apiVersion: config?.whatsappApiVersion,
+    to,
+    body,
+    fetchFn,
+  });
+}
+
+export async function sendConfiguredWhatsAppPoll({
+  config,
+  to,
+  pollRecipientId,
+  bodyText,
+  options,
+  fetchFn = fetch,
+}) {
+  if (config?.whatsappProvider === 'twilio') {
+    const formattedBody = formatTwilioPollBody({ bodyText, options });
+    return sendTwilioWhatsAppMessage({
+      accountSid: config.twilioAccountSid,
+      authToken: config.twilioAuthToken,
+      from: config.twilioWhatsappFrom,
+      to,
+      body: formattedBody,
+      fetchFn,
+    });
+  }
+
+  return sendWhatsAppInteractivePoll({
+    token: config?.whatsappToken,
+    phoneNumberId: config?.whatsappPhoneNumberId,
+    apiVersion: config?.whatsappApiVersion,
+    to,
+    pollRecipientId,
+    bodyText,
+    options,
+    fetchFn,
+  });
+}
