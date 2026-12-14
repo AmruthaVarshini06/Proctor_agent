@@ -2,6 +2,7 @@ import os
 import re
 import sqlite3
 import time
+import httpx
 from typing import Any, Callable
 from google import genai
 from google.genai import types
@@ -149,6 +150,21 @@ def _deterministic_agent_fallback(db: sqlite3.Connection, proctor: dict, task: s
     return None
 
 
+def _is_transient_gemini_error(exc: Exception) -> bool:
+    msg_upper = str(exc).upper()
+    return any(tok in msg_upper for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "TIMEOUT"))
+
+
+def _generate_content_with_retry(client: genai.Client, *, model: str, contents: Any, config: types.GenerateContentConfig) -> Any:
+    for attempt in range(3):
+        try:
+            return client.models.generate_content(model=model, contents=contents, config=config)
+        except Exception as exc:
+            if not _is_transient_gemini_error(exc) or attempt == 2:
+                raise
+            time.sleep(0.8 * (attempt + 1))
+
+
 def run_proctor_agent(
     *,
     db: sqlite3.Connection,
@@ -192,26 +208,15 @@ def run_proctor_agent(
                     candidate_content = getattr(candidate_content, "content", None)
                 text_out = (getattr(response, "text", None) or (response.get("text") if isinstance(response, dict) else "") or "").strip()
             else:
-                response = None
-                for attempt in range(3):
-                    try:
-                        response = client.models.generate_content(
-                            model=model,
-                            contents=contents,
-                            config=types.GenerateContentConfig(
-                                system_instruction=system_instruction,
-                                tools=tools,
-                            ),
-                        )
-                        break
-                    except Exception as retry_exc:
-                        msg_upper = str(retry_exc).upper()
-                        is_transient = any(
-                            tok in msg_upper for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "TIMEOUT")
-                        )
-                        if not is_transient or attempt == 2:
-                            raise
-                        time.sleep(0.8 * (attempt + 1))
+                response = _generate_content_with_retry(
+                    client,
+                    model=model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        tools=tools,
+                    ),
+                )
                 fn_calls = response.function_calls or []
                 candidate_content = response.candidates[0].content if response.candidates else None
                 text_out = (response.text or "").strip()
@@ -271,6 +276,35 @@ def run_proctor_agent(
         }
 
 
+def _fallback_translate_text(template_text: str, target_language: str) -> str | None:
+    lang_code = "te" if target_language == "Telugu" else ("hi" if target_language == "Hindi" else "")
+    if not lang_code:
+        return None
+    placeholders: list[str] = []
+
+    def _mask(match: re.Match) -> str:
+        idx = len(placeholders)
+        placeholders.append(match.group(0))
+        return f"XPH{idx}X"
+
+    masked = re.sub(r"\{[a-zA-Z0-9_]+\}", _mask, template_text)
+    try:
+        resp = httpx.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "en", "tl": lang_code, "dt": "t", "q": masked},
+            timeout=10.0,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        translated = "".join(seg[0] for seg in (data[0] or []) if seg and seg[0]).strip()
+        for idx, ph in enumerate(placeholders):
+            translated = re.sub(rf"\bXPH{idx}X\b", ph, translated, flags=re.IGNORECASE)
+        return translated or None
+    except Exception:
+        return None
+
+
 def translate_draft_with_gemini(
     *,
     template_text: str,
@@ -299,7 +333,8 @@ def translate_draft_with_gemini(
             translated_text = (getattr(response, "text", None) or (response.get("text") if isinstance(response, dict) else "") or "").strip()
         else:
             client = genai.Client(api_key=key)
-            response = client.models.generate_content(
+            response = _generate_content_with_retry(
+                client,
                 model=model,
                 contents=template_text,
                 config=types.GenerateContentConfig(system_instruction=system_instruction),
@@ -316,4 +351,13 @@ def translate_draft_with_gemini(
 
         return {"ok": True, "translatedText": translated_text, "targetLanguage": target_language}
     except Exception as exc:
+        if _is_transient_gemini_error(exc):
+            if not generate_fn:
+                fb_text = _fallback_translate_text(template_text, target_language)
+                if fb_text:
+                    placeholder_check = verify_translation_placeholders(template_text, fb_text)
+                    template_check = validate_draft_template(fb_text, owned_students or [])
+                    if placeholder_check["valid"] and template_check["valid"]:
+                        return {"ok": True, "translatedText": fb_text, "targetLanguage": target_language}
+            return {"ok": False, "error": "Gemini translation is temporarily busy. Please try again in a few seconds."}
         return {"ok": False, "error": str(exc) or "Translation failed."}
