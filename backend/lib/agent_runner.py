@@ -32,6 +32,51 @@ def build_agent_system_instruction(proctor: dict) -> str:
     )
 
 
+def _infer_poll_question_and_options(task: str) -> tuple[str, list[str]]:
+    lower = task.lower()
+    raw = task.strip()
+
+    # Use explicit comma-separated options if provided (e.g. "options: A, B, C")
+    opt_match = re.search(r"\boptions?\s*[:\-]\s*(.+)$", raw, re.IGNORECASE)
+    if opt_match:
+        parsed = [o.strip()[:20] for o in opt_match.group(1).split(",") if o.strip()]
+        if 2 <= len(parsed) <= 10:
+            q_part = raw[: opt_match.start()].strip().rstrip(".,:-")
+            question = q_part if q_part.endswith("?") else f"{q_part or 'Please share your response'}?"
+            return question[:280], parsed
+
+    if any(w in lower for w in ("performance", "progress", "marks", "grade", "academic", "result", "study")):
+        return (
+            "How satisfied are you with your ward's academic performance?",
+            ["Excellent", "Good", "Needs Improvement", "Want Proctor Call"],
+        )
+    if any(w in lower for w in ("meeting", "ptm", "slot", "schedule", "time", "saturday", "visit")):
+        return (
+            "Which slot works best for the parent-proctor meeting?",
+            ["Morning (10 AM)", "Afternoon (2 PM)", "Evening (4 PM)", "Phone Call Only"],
+        )
+    if any(w in lower for w in ("attendance", "absent", "shortage", "leave")):
+        return (
+            "Are you aware of your ward's current attendance status?",
+            ["Yes, Aware", "Need Details", "Medical Reason", "Will Improve"],
+        )
+    if any(w in lower for w in ("fee", "due", "payment", "tuition")):
+        return (
+            "When do you plan to clear the pending fee dues?",
+            ["Paid Already", "This Week", "Next Week", "Need Assistance"],
+        )
+    if any(w in lower for w in ("course", "registration", "enroll")):
+        return (
+            "Please confirm your ward's course registration status.",
+            ["Completed", "In Progress", "Need Guidance", "Facing Issue"],
+        )
+
+    question = raw[:280]
+    if not question.endswith("?"):
+        question = f"{question}?"
+    return question, ["Yes", "No", "Need Call"]
+
+
 def _deterministic_agent_fallback(db: sqlite3.Connection, proctor: dict, task: str) -> dict | None:
     lower = task.lower()
     if "poll" in lower or "vote" in lower or "survey" in lower:
@@ -40,14 +85,12 @@ def _deterministic_agent_fallback(db: sqlite3.Connection, proctor: dict, task: s
             if "fee" in lower
             else ("low_attendance" if "attendance" in lower else ("course_pending" if "course" in lower else "all"))
         )
-        question = task.strip()[:280]
-        if not question.endswith("?"):
-            question = f"{question}?"
+        question, options = _infer_poll_question_and_options(task)
         res = execute_locked_agent_tool(
             db=db,
             proctor=proctor,
             tool_name="create_poll_draft",
-            args={"question": question, "options": ["Yes", "No", "Need Call"], "recipientFilter": flt},
+            args={"question": question, "options": options, "recipientFilter": flt},
         )
         if res["ok"]:
             return {
