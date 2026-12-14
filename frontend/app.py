@@ -161,6 +161,7 @@ if not st.session_state["token"] and "token" in st.query_params:
             st.session_state["proctor"] = me_res["proctor"]
         except Exception:
             st.query_params.pop("token", None)
+        st.query_params.pop("tab", None)
 
 # Fetch health on load
 try:
@@ -256,6 +257,7 @@ except ApiError as exc:
         st.session_state["token"] = None
         st.session_state["proctor"] = None
         st.query_params.pop("token", None)
+        st.query_params.pop("tab", None)
         st.rerun()
     st.error(f"Backend connection error: {exc}")
     st.stop()
@@ -284,18 +286,30 @@ with st.sidebar:
         "messages": f"Messages & Polls ({unsent_total})",
         "audit": "Activity Log",
     }
+    nav_keys = list(nav_labels.keys())
+    if "workspace_nav" not in st.session_state or st.session_state["workspace_nav"] not in nav_keys:
+        qp_tab = st.query_params.get("tab")
+        st.session_state["workspace_nav"] = qp_tab if qp_tab in nav_keys else "ranges"
+
+    def _sync_nav_query_param():
+        st.query_params["tab"] = st.session_state["workspace_nav"]
+
     nav = st.radio(
         "Workspace",
-        list(nav_labels.keys()),
+        nav_keys,
         key="workspace_nav",
         format_func=lambda option: nav_labels[option],
+        on_change=_sync_nav_query_param,
         label_visibility="collapsed",
     )
+    if st.query_params.get("tab") != nav:
+        st.query_params["tab"] = nav
     st.divider()
     if st.button("Sign Out", width="stretch"):
         st.session_state["token"] = None
         st.session_state["proctor"] = None
         st.query_params.pop("token", None)
+        st.query_params.pop("tab", None)
         st.rerun()
 
 # Top Hero & KPI Bar
@@ -713,7 +727,7 @@ elif nav == "messages":
     st.subheader("AI Draft Assistant, Messages & Interactive Polls")
 
     with st.expander("🤖 AI Draft Assistant (Create Message or Poll Draft)", expanded=True):
-        with st.form("agent_task_form"):
+        with st.form("agent_task_form", clear_on_submit=True):
             task_input = st.text_input(
                 "Describe the update or poll",
                 placeholder='e.g., "Create a message draft for Mid-2 marks" or "Create a poll on Saturday meeting slot"',
@@ -730,7 +744,16 @@ elif nav == "messages":
         if st.session_state.get("agent_reply"):
             st.info(st.session_state["agent_reply"])
 
-    t_msg, t_poll, t_hist = st.tabs([f"Message Drafts ({len(msg_drafts)})", f"Poll Drafts ({len(poll_drafts)})", "Sent History"])
+    active_msg_drafts = [d for d in msg_drafts if d["status"] not in ("sent", "cancelled")]
+    archived_msg_drafts = [d for d in msg_drafts if d["status"] in ("sent", "cancelled")]
+    active_poll_drafts = [p for p in poll_drafts if p["status"] not in ("sent", "closed", "cancelled")]
+    archived_poll_drafts = [p for p in poll_drafts if p["status"] in ("sent", "closed", "cancelled")]
+
+    t_msg, t_poll, t_hist = st.tabs([
+        f"Message Drafts ({len(active_msg_drafts)})",
+        f"Poll Drafts ({len(active_poll_drafts)})",
+        "Sent History",
+    ])
 
     with t_msg:
         with st.expander("📄 Send Updates from Excel / File", expanded=False):
@@ -793,7 +816,7 @@ elif nav == "messages":
                     except ApiError as exc:
                         st.error(str(exc))
 
-        for d in msg_drafts:
+        def _render_msg_card(d: dict) -> None:
             with st.container(border=True):
                 h1, h2 = st.columns([3, 1])
                 h1.markdown(f"**{d['title']}** · `{d['status']}` · Filter: `{d['recipient_filter']}`")
@@ -833,6 +856,13 @@ elif nav == "messages":
                         st.rerun()
                     except ApiError as exc:
                         st.error(str(exc))
+
+        for d in active_msg_drafts:
+            _render_msg_card(d)
+        if archived_msg_drafts:
+            with st.expander(f"📦 Sent & Archived Message Drafts ({len(archived_msg_drafts)})", expanded=False):
+                for d in archived_msg_drafts:
+                    _render_msg_card(d)
 
         # Message Preview & Approval Gate
         mp = st.session_state.get("msg_preview")
@@ -920,7 +950,7 @@ elif nav == "messages":
                     except ApiError as exc:
                         st.error(str(exc))
 
-        for p in poll_drafts:
+        def _render_poll_card(p: dict) -> None:
             with st.container(border=True):
                 st.markdown(f"**{p['question']}** · `{p['status']}` · Options: `{', '.join(p.get('options', []))}`")
                 pc1, pc2, pc3 = st.columns(3)
@@ -938,6 +968,13 @@ elif nav == "messages":
                         st.rerun()
                     except ApiError as exc:
                         st.error(str(exc))
+
+        for p in active_poll_drafts:
+            _render_poll_card(p)
+        if archived_poll_drafts:
+            with st.expander(f"📦 Sent & Closed Polls ({len(archived_poll_drafts)})", expanded=False):
+                for p in archived_poll_drafts:
+                    _render_poll_card(p)
 
         pp = st.session_state.get("poll_preview")
         if pp:

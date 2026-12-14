@@ -1,6 +1,7 @@
 import os
 import re
 import sqlite3
+import time
 from typing import Any, Callable
 from google import genai
 from google.genai import types
@@ -191,14 +192,26 @@ def run_proctor_agent(
                     candidate_content = getattr(candidate_content, "content", None)
                 text_out = (getattr(response, "text", None) or (response.get("text") if isinstance(response, dict) else "") or "").strip()
             else:
-                response = client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        tools=tools,
-                    ),
-                )
+                response = None
+                for attempt in range(3):
+                    try:
+                        response = client.models.generate_content(
+                            model=model,
+                            contents=contents,
+                            config=types.GenerateContentConfig(
+                                system_instruction=system_instruction,
+                                tools=tools,
+                            ),
+                        )
+                        break
+                    except Exception as retry_exc:
+                        msg_upper = str(retry_exc).upper()
+                        is_transient = any(
+                            tok in msg_upper for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "TIMEOUT")
+                        )
+                        if not is_transient or attempt == 2:
+                            raise
+                        time.sleep(0.8 * (attempt + 1))
                 fn_calls = response.function_calls or []
                 candidate_content = response.candidates[0].content if response.candidates else None
                 text_out = (response.text or "").strip()

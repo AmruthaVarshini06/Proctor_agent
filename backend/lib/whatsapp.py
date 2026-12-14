@@ -233,6 +233,9 @@ def send_android_sms_gateway_message(
             encoded_body = json.dumps(payload, ensure_ascii=True).encode("ascii")
             resp = httpx.post(clean_url, headers=headers, content=encoded_body, timeout=10.0)
         if 200 <= resp.status_code < 300:
+            if not post_fn:
+                # Pace live SMS requests slightly to avoid Android/carrier burst limits.
+                time.sleep(0.8)
             return {"ok": True, "messageId": f"sms_{int(time.time() * 1000)}_{digits[-4:]}"}
         return {
             "ok": False,
