@@ -34,7 +34,7 @@ DETERMINISTIC_FIELD_KEYWORDS = {
 
 
 def create_gemini_client(api_key: str) -> genai.Client:
-    return genai.Client(api_key=api_key)
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=25000))
 
 
 def map_unfamiliar_headers_with_gemini(

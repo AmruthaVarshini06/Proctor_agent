@@ -24,8 +24,13 @@ class ProctorApiClient:
 
     def request(self, method: str, path: str, json_body: dict | None = None) -> dict:
         url = f"{self.base_url}{path}"
-        with httpx.Client(timeout=30.0) as client:
-            resp = client.request(method, url, headers=self._headers(), json=json_body)
+        try:
+            with httpx.Client(timeout=45.0) as client:
+                resp = client.request(method, url, headers=self._headers(), json=json_body)
+        except httpx.TimeoutException:
+            raise ApiError("Request timed out while waiting for the server. Please try again.", 504)
+        except httpx.RequestError:
+            raise ApiError("Could not reach the backend server. Please wait a moment and try again.", 503)
         try:
             data = resp.json()
         except Exception:
@@ -36,8 +41,13 @@ class ProctorApiClient:
 
     def upload(self, path: str, files_payload: list[tuple], form_data: dict | None = None) -> dict:
         url = f"{self.base_url}{path}"
-        with httpx.Client(timeout=60.0) as client:
-            resp = client.post(url, headers=self._headers(), files=files_payload, data=form_data or {})
+        try:
+            with httpx.Client(timeout=120.0) as client:
+                resp = client.post(url, headers=self._headers(), files=files_payload, data=form_data or {})
+        except httpx.TimeoutException:
+            raise ApiError("File processing timed out. Try a smaller file or split large PDFs/folders.", 504)
+        except httpx.RequestError:
+            raise ApiError("Could not reach the backend server during upload. Please try again.", 503)
         try:
             data = resp.json()
         except Exception:
@@ -48,8 +58,13 @@ class ProctorApiClient:
 
     def download_text(self, path: str) -> str:
         url = f"{self.base_url}{path}"
-        with httpx.Client(timeout=30.0) as client:
-            resp = client.get(url, headers=self._headers())
+        try:
+            with httpx.Client(timeout=45.0) as client:
+                resp = client.get(url, headers=self._headers())
+        except httpx.TimeoutException:
+            raise ApiError("Download timed out. Please try again.", 504)
+        except httpx.RequestError:
+            raise ApiError("Could not reach the backend server for download.", 503)
         if resp.status_code >= 400:
             try:
                 data = resp.json()
