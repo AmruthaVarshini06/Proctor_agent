@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import json
 import re
 import time
 import httpx
@@ -219,13 +220,18 @@ def send_android_sms_gateway_message(
     if not clean_url or not digits:
         return {"ok": False, "windowError": False, "errorCode": 0, "errorMessage": "Invalid Android SMS Gateway URL or recipient phone."}
 
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json; charset=utf-8"}
     if token:
         headers["Authorization"] = str(token).strip()
     payload = {"to": f"+{digits}", "message": str(body or "")}
 
     try:
-        resp = post_fn(clean_url, headers=headers, json=payload, timeout=10.0) if post_fn else httpx.post(clean_url, headers=headers, json=payload, timeout=10.0)
+        if post_fn:
+            resp = post_fn(clean_url, headers=headers, json=payload, timeout=10.0)
+        else:
+            # Escape non-ASCII as \uXXXX so gateways/relays that assume Latin-1 still decode Unicode cleanly.
+            encoded_body = json.dumps(payload, ensure_ascii=True).encode("ascii")
+            resp = httpx.post(clean_url, headers=headers, content=encoded_body, timeout=10.0)
         if 200 <= resp.status_code < 300:
             return {"ok": True, "messageId": f"sms_{int(time.time() * 1000)}_{digits[-4:]}"}
         return {
