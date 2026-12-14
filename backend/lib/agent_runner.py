@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 from typing import Any, Callable
 from google import genai
@@ -31,12 +32,85 @@ def build_agent_system_instruction(proctor: dict) -> str:
     )
 
 
+def _deterministic_agent_fallback(db: sqlite3.Connection, proctor: dict, task: str) -> dict | None:
+    lower = task.lower()
+    if "poll" in lower or "vote" in lower or "survey" in lower:
+        flt = (
+            "fee_due"
+            if "fee" in lower
+            else ("low_attendance" if "attendance" in lower else ("course_pending" if "course" in lower else "all"))
+        )
+        question = task.strip()[:280]
+        if not question.endswith("?"):
+            question = f"{question}?"
+        res = execute_locked_agent_tool(
+            db=db,
+            proctor=proctor,
+            tool_name="create_poll_draft",
+            args={"question": question, "options": ["Yes", "No", "Need Call"], "recipientFilter": flt},
+        )
+        if res["ok"]:
+            return {
+                "ok": True,
+                "status": "completed",
+                "reply": "Created poll draft using built-in assistant (Gemini is temporarily busy).",
+                "toolCalls": [{"name": "create_poll_draft", "ok": True}],
+                "createdDrafts": [],
+                "createdPolls": [res["poll"]],
+            }
+        return None
+
+    flt = "all"
+    if "fee" in lower:
+        flt = "fee_due"
+    elif "attendance" in lower and any(w in lower for w in ("low", "below", "short", "less", "warning")):
+        flt = "low_attendance"
+    elif "course" in lower or "registration" in lower:
+        flt = "course_pending"
+
+    parts = []
+    if re.search(r"\bmid[\s-]?1\b", lower):
+        parts.append("Mid-1 Marks: {mid1_marks}")
+    if re.search(r"\bmid[\s-]?2\b", lower) or (not parts and "marks" in lower):
+        parts.append("Mid-2 Marks: {mid2_marks}")
+    if "semester" in lower or "sgpa" in lower or "cgpa" in lower or "result" in lower:
+        parts.append("Semester Results: {semester_results}")
+    if "attendance" in lower:
+        parts.append("Attendance: {attendance}")
+    if "fee" in lower or "due" in lower:
+        parts.append("Fee Due: {fee_due}")
+    if "course" in lower or "reg" in lower:
+        parts.append("Course Reg: {course_reg_status}")
+
+    if not parts:
+        parts.append("Mid-2 Marks: {mid2_marks}, Attendance: {attendance}")
+
+    template = "Academic update for {student_name} ({roll_no}) — " + ", ".join(parts) + "."
+    title = task.strip()[:60] or "Parent Update"
+    res = execute_locked_agent_tool(
+        db=db,
+        proctor=proctor,
+        tool_name="create_message_draft",
+        args={"title": title, "templateText": template, "recipientFilter": flt},
+    )
+    if res["ok"]:
+        return {
+            "ok": True,
+            "status": "completed",
+            "reply": "Created message draft using built-in assistant (Gemini is temporarily busy).",
+            "toolCalls": [{"name": "create_message_draft", "ok": True}],
+            "createdDrafts": [res["draft"]],
+            "createdPolls": [],
+        }
+    return None
+
+
 def run_proctor_agent(
     *,
     db: sqlite3.Connection,
     proctor: dict,
     task: str,
-    model: str = "gemini-3.8-flash",
+    model: str = "gemini-3.5-flash-lite",
     api_key: str | None = None,
     generate_fn: Callable[[Any], Any] | None = None,
 ) -> dict:
@@ -126,10 +200,15 @@ def run_proctor_agent(
             "createdPolls": created_polls,
         }
     except Exception as exc:
+        err_str = str(exc) or ""
+        if any(tok in err_str.upper() for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "TIMEOUT")):
+            fb = _deterministic_agent_fallback(db, proctor, clean_task)
+            if fb:
+                return fb
         return {
             "ok": False,
             "status": "failed",
-            "error": str(exc) or "Agent request failed. You can create drafts manually below.",
+            "error": err_str or "Agent request failed. You can create drafts manually below.",
             "toolCalls": executed_calls,
             "createdDrafts": created_drafts,
             "createdPolls": created_polls,
@@ -141,7 +220,7 @@ def translate_draft_with_gemini(
     template_text: str,
     target_language: str,
     owned_students: list[dict] | None = None,
-    model: str = "gemini-3.8-flash",
+    model: str = "gemini-3.5-flash-lite",
     api_key: str | None = None,
     generate_fn: Callable[[Any], Any] | None = None,
 ) -> dict:

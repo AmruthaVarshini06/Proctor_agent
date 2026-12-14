@@ -41,7 +41,7 @@ def map_unfamiliar_headers_with_gemini(
     *,
     headers: list[str],
     sample_rows: list[list[str]],
-    model: str = "gemini-3.8-flash",
+    model: str = "gemini-3.5-flash-lite",
     api_key: str | None = None,
     generate_fn: Callable[[Any], Any] | None = None,
 ) -> dict:
@@ -129,7 +129,7 @@ def extract_students_from_document_with_gemini(
     mime_type: str,
     filename: str = "document",
     allowed_fields: list[str] | None = None,
-    model: str = "gemini-3.8-flash",
+    model: str = "gemini-3.5-flash-lite",
     api_key: str | None = None,
     generate_fn: Callable[[Any], Any] | None = None,
 ) -> dict:
@@ -287,7 +287,7 @@ def parse_import_attributes_with_gemini(
     *,
     instruction: str,
     headers: list[str] | None = None,
-    model: str = "gemini-3.8-flash",
+    model: str = "gemini-3.5-flash-lite",
     api_key: str | None = None,
     generate_fn: Callable[[Any], Any] | None = None,
 ) -> dict:

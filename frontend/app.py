@@ -137,6 +137,7 @@ def init_state():
         "import_assistant_msg": "",
         "msg_preview": None,
         "msg_approval": None,
+        "agent_reply": "",
         "poll_preview": None,
         "poll_approval": None,
         "active_poll_results_id": None,
@@ -195,7 +196,7 @@ def render_auth_screen():
             with st.form("login_form"):
                 email = st.text_input("University Email", placeholder="name@adityauniversity.in")
                 password = st.text_input("Password", type="password", placeholder="••••••••")
-                submitted = st.form_submit_button("Sign In", type="primary", use_container_width=True)
+                submitted = st.form_submit_button("Sign In", type="primary", width="stretch")
             if submitted:
                 try:
                     res = get_client().request("POST", "/api/auth/login", {"email": email, "password": password})
@@ -212,7 +213,7 @@ def render_auth_screen():
                 r_email = st.text_input("University Email", placeholder="name@adityauniversity.in")
                 r_dept = st.text_input("Department", placeholder="Information Technology")
                 r_pass = st.text_input("Password (8+ chars)", type="password")
-                reg_sub = st.form_submit_button("Create Account", type="primary", use_container_width=True)
+                reg_sub = st.form_submit_button("Create Account", type="primary", width="stretch")
             if reg_sub:
                 try:
                     res = get_client().request(
@@ -276,19 +277,22 @@ with st.sidebar:
     st.markdown(f"### {proctor['name']}")
     st.caption(f"{proctor.get('department') or 'Department not set'} · {proctor['email']}")
     st.divider()
+    nav_labels = {
+        "ranges": f"Roll Ranges ({len(ranges)})",
+        "students": f"Allotted Students ({len(students)})",
+        "import": "Import Data",
+        "messages": f"Messages & Polls ({unsent_total})",
+        "audit": "Activity Log",
+    }
     nav = st.radio(
         "Workspace",
-        [
-            f"Roll Ranges ({len(ranges)})",
-            f"Allotted Students ({len(students)})",
-            "Import Data",
-            f"Messages & Polls ({unsent_total})",
-            "Activity Log",
-        ],
+        list(nav_labels.keys()),
+        key="workspace_nav",
+        format_func=lambda option: nav_labels[option],
         label_visibility="collapsed",
     )
     st.divider()
-    if st.button("Sign Out", use_container_width=True):
+    if st.button("Sign Out", width="stretch"):
         st.session_state["token"] = None
         st.session_state["proctor"] = None
         st.query_params.pop("token", None)
@@ -340,7 +344,7 @@ st.write("")
 # ==============================================================================
 # TAB 1: ROLL RANGES
 # ==============================================================================
-if nav.startswith("Roll Ranges"):
+if nav == "ranges":
     st.subheader("Allotted Roll Ranges & Department")
     c_dept, c_add = st.columns(2, gap="large")
 
@@ -348,7 +352,7 @@ if nav.startswith("Roll Ranges"):
         with st.form("dept_form"):
             st.markdown("#### Department")
             new_dept = st.text_input("Department Name", value=proctor.get("department") or "")
-            if st.form_submit_button("Save Department", use_container_width=True):
+            if st.form_submit_button("Save Department", width="stretch"):
                 try:
                     res = client.request("PUT", "/api/proctor/department", {"department": new_dept})
                     st.session_state["proctor"] = res["proctor"]
@@ -360,7 +364,7 @@ if nav.startswith("Roll Ranges"):
         with st.form("check_roll_form"):
             st.markdown("#### Quick Roll Ownership Check")
             check_roll_val = st.text_input("Roll Number", placeholder="24B11IT005")
-            if st.form_submit_button("Check Ownership", use_container_width=True):
+            if st.form_submit_button("Check Ownership", width="stretch"):
                 try:
                     res = client.request("POST", "/api/proctor/check-roll", {"rollNo": check_roll_val})
                     if res["owned"]:
@@ -376,7 +380,7 @@ if nav.startswith("Roll Ranges"):
             st.caption("Adding, editing, or deleting a range automatically cancels unsent drafts & polls.")
             start_roll = st.text_input("Start Roll", placeholder="24B11IT001 or 24B21IT001")
             end_roll = st.text_input("End Roll", placeholder="24B11IT110 or 24B21IT110")
-            if st.form_submit_button("Add Roll Range", type="primary", use_container_width=True):
+            if st.form_submit_button("Add Roll Range", type="primary", width="stretch"):
                 try:
                     res = client.request("POST", "/api/proctor/ranges", {"startRoll": start_roll, "endRoll": end_roll})
                     st.success(f"Range added. Cancelled {res['cancelledDrafts']} draft(s) and {res['cancelledPolls']} poll(s).")
@@ -414,7 +418,7 @@ if nav.startswith("Roll Ranges"):
 # ==============================================================================
 # TAB 2: ALLOTTED STUDENTS
 # ==============================================================================
-elif nav.startswith("Allotted Students"):
+elif nav == "students":
     st.subheader("Allotted Students Roster")
     if out_of_range_count:
         st.warning(f"{out_of_range_count} student record(s) outside your current roll ranges are hidden automatically.")
@@ -448,7 +452,7 @@ elif nav.startswith("Allotted Students"):
                 for s in filtered_students
             ]
         )
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width="stretch", hide_index=True)
 
         with st.expander("Manage Parent Opt-Out (STOP) Status"):
             sel_roll = st.selectbox("Select Student", [f"{s['roll_no']} — {s['name']}" for s in filtered_students])
@@ -509,7 +513,7 @@ elif nav.startswith("Allotted Students"):
 # ==============================================================================
 # TAB 3: IMPORT DATA + IMPORT AI ASSISTANT
 # ==============================================================================
-elif nav == "Import Data":
+elif nav == "import":
     st.subheader("Import Student Records & AI Attribute Filter")
     if not ranges:
         st.warning("Configure at least one Roll Range first before importing files.")
@@ -546,7 +550,7 @@ elif nav == "Import Data":
                     label_visibility="collapsed",
                 )
             with ac2:
-                apply_ai = st.form_submit_button("✨ Apply Attributes", use_container_width=True)
+                apply_ai = st.form_submit_button("✨ Apply Attributes", width="stretch")
 
         if apply_ai:
             try:
@@ -586,7 +590,7 @@ elif nav == "Import Data":
             "🔍 Preview Import",
             type="primary",
             disabled=not uploaded_files or (requires_whole_page and not ack_whole),
-            use_container_width=True,
+            width="stretch",
         )
     with col_p2:
         if st.session_state["import_preview"] and st.button("Discard Preview"):
@@ -682,7 +686,7 @@ elif nav == "Import Data":
             )
             edited = st.data_editor(
                 edit_df,
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
                 disabled=["roll_no", "Source"],
                 key="import_editor",
@@ -705,7 +709,7 @@ elif nav == "Import Data":
 # ==============================================================================
 # TAB 4: MESSAGES & POLLS
 # ==============================================================================
-elif nav.startswith("Messages & Polls"):
+elif nav == "messages":
     st.subheader("AI Draft Assistant, Messages & Interactive Polls")
 
     with st.expander("🤖 AI Draft Assistant (Create Message or Poll Draft)", expanded=True):
@@ -718,10 +722,13 @@ elif nav.startswith("Messages & Polls"):
         if run_agent_btn:
             try:
                 res = client.request("POST", "/api/agent/task", {"task": task_input})
-                st.success(res.get("reply") or "Draft created.")
+                st.session_state["agent_reply"] = res.get("reply") or "Draft created."
                 st.rerun()
             except ApiError as exc:
+                st.session_state["agent_reply"] = ""
                 st.warning(f"{exc} — You can create drafts manually below.")
+        if st.session_state.get("agent_reply"):
+            st.info(st.session_state["agent_reply"])
 
     t_msg, t_poll, t_hist = st.tabs([f"Message Drafts ({len(msg_drafts)})", f"Poll Drafts ({len(poll_drafts)})", "Sent History"])
 
@@ -995,7 +1002,7 @@ elif nav.startswith("Messages & Polls"):
                         for r in pres["recipients"]
                     ]
                 )
-                st.dataframe(rec_df, use_container_width=True, hide_index=True)
+                st.dataframe(rec_df, width="stretch", hide_index=True)
 
                 if pres.get("unmatchedReplies"):
                     st.write("**Unmatched Free-Text Replies:**", pres["unmatchedReplies"])
@@ -1049,7 +1056,7 @@ elif nav.startswith("Messages & Polls"):
                             for s in b["sends"]
                         ]
                     )
-                    st.dataframe(s_df, use_container_width=True, hide_index=True)
+                    st.dataframe(s_df, width="stretch", hide_index=True)
                     failed_retriable = [s for s in b["sends"] if s["status"] == "failed" and s["retry_count"] == 0]
                     for fs in failed_retriable:
                         if st.button(f"Retry Once ({fs['roll_no']})", key=f"retry_{fs['id']}"):
@@ -1090,6 +1097,6 @@ else:
                     for l in logs
                 ]
             )
-            st.dataframe(log_df, use_container_width=True, hide_index=True)
+            st.dataframe(log_df, width="stretch", hide_index=True)
     except ApiError as exc:
         st.error(str(exc))

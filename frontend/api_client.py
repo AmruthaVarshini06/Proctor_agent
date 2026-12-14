@@ -25,7 +25,7 @@ class ProctorApiClient:
     def request(self, method: str, path: str, json_body: dict | None = None) -> dict:
         url = f"{self.base_url}{path}"
         try:
-            with httpx.Client(timeout=45.0) as client:
+            with httpx.Client(timeout=120.0) as client:
                 resp = client.request(method, url, headers=self._headers(), json=json_body)
         except httpx.TimeoutException:
             raise ApiError("Request timed out while waiting for the server. Please try again.", 504)
