@@ -2,6 +2,7 @@ import json
 import os
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from ..auth import SlidingWindowRateLimiter, get_current_proctor
 from ..lib.gemini import extract_students_from_document_with_gemini, parse_import_attributes_with_gemini
@@ -194,7 +195,8 @@ async def import_preview(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
-        mapping_res = resolve_column_mappings(
+        mapping_res = await run_in_threadpool(
+            resolve_column_mappings,
             headers=parsed_tbl["headers"],
             rows=parsed_tbl["rows"],
             proctor_ranges=proctor_ranges,
@@ -274,7 +276,8 @@ async def import_preview(
 
     for f_item in expanded_files:
         if is_whole_page_gemini_ext(f_item["ext"]):
-            ai_res = extract_students_from_document_with_gemini(
+            ai_res = await run_in_threadpool(
+                extract_students_from_document_with_gemini,
                 buffer=f_item["buffer"],
                 mime_type=get_mime_type_for_ext(f_item["ext"]),
                 filename=f_item["originalname"],

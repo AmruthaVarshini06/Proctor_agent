@@ -532,54 +532,53 @@ elif nav == "Import Data":
         )
 
     # Import AI Assistant Card
-    st.markdown('<div class="assistant-box">', unsafe_allow_html=True)
-    st.markdown("#### 🤖 Import Assistant")
-    st.caption(
-        "Tell the assistant which attributes to take from your uploaded files. Unselected fields are left untouched."
-    )
-    with st.form("import_assistant_form"):
-        ac1, ac2 = st.columns([4, 1])
-        with ac1:
-            assistant_prompt = st.text_input(
-                "Instruction",
-                placeholder='e.g., "Take only student name, attendance, and mid-2 marks"',
-                label_visibility="collapsed",
-            )
-        with ac2:
-            apply_ai = st.form_submit_button("✨ Apply Attributes", use_container_width=True)
+    with st.container(border=True):
+        st.markdown("#### 🤖 Import Assistant")
+        st.caption(
+            "Tell the assistant which attributes to take from your uploaded files. Unselected fields are left untouched."
+        )
+        with st.form("import_assistant_form"):
+            ac1, ac2 = st.columns([4, 1])
+            with ac1:
+                assistant_prompt = st.text_input(
+                    "Instruction",
+                    placeholder='e.g., "Take only student name, attendance, and mid-2 marks"',
+                    label_visibility="collapsed",
+                )
+            with ac2:
+                apply_ai = st.form_submit_button("✨ Apply Attributes", use_container_width=True)
 
-    if apply_ai:
-        try:
-            headers_hint = (st.session_state["import_preview"] or {}).get("headers", [])
-            ares = client.request(
-                "POST",
-                "/api/import/assistant",
-                {"instruction": assistant_prompt, "headers": headers_hint},
-            )
-            st.session_state["import_selected_fields"] = ares["selectedFields"]
-            labels = ", ".join(ATTR_KEY_TO_LABEL.get(k, k) for k in ares["selectedFields"])
-            st.session_state["import_assistant_msg"] = f"{ares.get('summary', '')} Extracting only: {labels}."
-        except ApiError as exc:
-            st.error(str(exc))
+        if apply_ai:
+            try:
+                headers_hint = (st.session_state["import_preview"] or {}).get("headers", [])
+                ares = client.request(
+                    "POST",
+                    "/api/import/assistant",
+                    {"instruction": assistant_prompt, "headers": headers_hint},
+                )
+                st.session_state["import_selected_fields"] = ares["selectedFields"]
+                labels = ", ".join(ATTR_KEY_TO_LABEL.get(k, k) for k in ares["selectedFields"])
+                st.session_state["import_assistant_msg"] = f"{ares.get('summary', '')} Extracting only: {labels}."
+            except ApiError as exc:
+                st.error(str(exc))
 
-    # Manual attribute multiselect chips
-    optional_keys = [k for k, _ in IMPORT_ATTRIBUTES if k != "roll_no"]
-    current_sel = st.session_state["import_selected_fields"]
-    default_optional = [k for k in optional_keys if (current_sel is None or k in current_sel)]
-    chosen_optional = st.multiselect(
-        "Active Attributes (Roll Number is always included)",
-        options=optional_keys,
-        default=default_optional,
-        format_func=lambda k: ATTR_KEY_TO_LABEL[k],
-    )
-    if len(chosen_optional) < len(optional_keys):
-        st.session_state["import_selected_fields"] = ["roll_no", *chosen_optional]
-    else:
-        st.session_state["import_selected_fields"] = None
+        # Manual attribute multiselect chips
+        optional_keys = [k for k, _ in IMPORT_ATTRIBUTES if k != "roll_no"]
+        current_sel = st.session_state["import_selected_fields"]
+        default_optional = [k for k in optional_keys if (current_sel is None or k in current_sel)]
+        chosen_optional = st.multiselect(
+            "Active Attributes (Roll Number is always included)",
+            options=optional_keys,
+            default=default_optional,
+            format_func=lambda k: ATTR_KEY_TO_LABEL[k],
+        )
+        if len(chosen_optional) < len(optional_keys):
+            st.session_state["import_selected_fields"] = ["roll_no", *chosen_optional]
+        else:
+            st.session_state["import_selected_fields"] = None
 
-    if st.session_state["import_assistant_msg"]:
-        st.info(st.session_state["import_assistant_msg"])
-    st.markdown("</div>", unsafe_allow_html=True)
+        if st.session_state["import_assistant_msg"]:
+            st.info(st.session_state["import_assistant_msg"])
 
     col_p1, col_p2 = st.columns([1, 4])
     with col_p1:

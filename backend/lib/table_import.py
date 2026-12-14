@@ -279,12 +279,21 @@ def parse_docx_table(buffer: bytes) -> dict:
     return {"headers": headers, "rows": rows}
 
 
+IGNORED_HEADER_KEYS = {
+    "sno", "slno", "srno", "serialno", "serialnumber", "no",
+    "branch", "dept", "department", "section", "sec",
+    "year", "sem", "semester", "batch", "remarks", "notes", "consent",
+}
+
+
 def map_columns_deterministically(headers: list[str]) -> tuple[dict[int, str], list[int]]:
     mapping: dict[int, str] = {}
     used_fields: set[str] = set()
     unfamiliar_indices: list[int] = []
     for idx, header in enumerate(headers):
         key = _normalize_header_key(header)
+        if not key or key in IGNORED_HEADER_KEYS:
+            continue
         matched = KNOWN_ALIASES.get(key)
         if matched and matched not in used_fields:
             mapping[idx] = matched
