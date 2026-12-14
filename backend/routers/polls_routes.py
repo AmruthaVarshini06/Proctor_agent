@@ -534,8 +534,7 @@ def export_poll_csv(poll_id: int, request: Request, proctor: dict = Depends(get_
 def simulate_reply(poll_id: int, body: SimulateReplyBody, request: Request, proctor: dict = Depends(get_current_proctor)):
     db = request.app.state.db
     config = request.app.state.config
-    if not config.dry_run:
-        raise HTTPException(status_code=400, detail="Simulate parent reply is only available when DRY_RUN=true.")
+    reply_source = "dry_run_simulation" if config.dry_run else "manual_sms_entry"
 
     roll_no = body.rollNo.strip().upper()
     if not roll_no:
@@ -561,7 +560,7 @@ def simulate_reply(poll_id: int, body: SimulateReplyBody, request: Request, proc
             raise HTTPException(status_code=400, detail="Invalid optionIndex.")
         with db:
             res = record_interactive_poll_reply(
-                db=db, poll_recipient_id=recipient["id"], option_index=opt_idx, source="dry_run_simulation"
+                db=db, poll_recipient_id=recipient["id"], option_index=opt_idx, source=reply_source
             )
         if not res["ok"]:
             raise HTTPException(status_code=400, detail=f"Could not record reply: {res['reason']}")

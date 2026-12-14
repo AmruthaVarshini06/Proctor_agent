@@ -849,28 +849,37 @@ elif nav == "messages":
                     for br in blocked_recs:
                         st.write(f"- `{br['rollNo']}` ({br['studentName']}): **{br['blockReason']}**")
 
-            edited_rec_items = []
-            for idx, r in enumerate(eligible_recs):
-                col_chk, col_txt = st.columns([1, 4])
-                include = col_chk.checkbox(f"{r['rollNo']} ({r['studentName']})", value=True, key=f"inc_m_{r['rollNo']}")
-                txt = col_txt.text_area(f"Message for {r['rollNo']}", value=r["renderedText"], key=f"txt_m_{r['rollNo']}", label_visibility="collapsed", height=68)
-                if include:
-                    edited_rec_items.append({"rollNo": r["rollNo"], "renderedText": txt})
+            with st.form("msg_approve_form"):
+                edited_rec_items = []
+                for idx, r in enumerate(eligible_recs):
+                    col_chk, col_txt = st.columns([1, 4])
+                    include = col_chk.checkbox(f"{r['rollNo']} ({r['studentName']})", value=True, key=f"inc_m_{r['rollNo']}")
+                    txt = col_txt.text_area(f"Message for {r['rollNo']}", value=r["renderedText"], key=f"txt_m_{r['rollNo']}", label_visibility="collapsed", height=68)
+                    if include:
+                        edited_rec_items.append({"rollNo": r["rollNo"], "renderedText": txt})
+                approve_clicked = st.form_submit_button("1. Approve Preview", type="primary")
 
-            ac1, ac2, ac3 = st.columns(3)
-            if ac1.button("1. Approve Preview", type="primary", disabled=not edited_rec_items):
-                try:
-                    ap = client.request("POST", "/api/messages/approve", {"draftId": mp["draft"]["id"], "recipients": edited_rec_items})
-                    st.session_state["msg_approval"] = {
-                        "contentHash": ap["contentHash"],
-                        "dataFingerprint": ap["dataFingerprint"],
-                        "recipients": edited_rec_items,
-                    }
-                    st.success(f"Approved {ap['approvedCount']} recipient(s). Ready to send!")
-                except ApiError as exc:
-                    st.error(str(exc))
+            if approve_clicked:
+                if not edited_rec_items:
+                    st.error("Select at least one recipient to approve.")
+                else:
+                    try:
+                        ap = client.request("POST", "/api/messages/approve", {"draftId": mp["draft"]["id"], "recipients": edited_rec_items})
+                        st.session_state["msg_approval"] = {
+                            "contentHash": ap["contentHash"],
+                            "dataFingerprint": ap["dataFingerprint"],
+                            "recipients": edited_rec_items,
+                            "approvedCount": ap["approvedCount"],
+                        }
+                        st.rerun()
+                    except ApiError as exc:
+                        st.error(str(exc))
 
             approval = st.session_state.get("msg_approval")
+            if approval:
+                st.success(f"Approved {approval.get('approvedCount', len(approval.get('recipients', [])))} recipient(s). Ready to send!")
+
+            ac2, ac3 = st.columns(2)
             if ac2.button("2. Send Approved Batch", disabled=not approval):
                 try:
                     res = client.request(
@@ -1007,8 +1016,8 @@ elif nav == "messages":
                 if pres.get("unmatchedReplies"):
                     st.write("**Unmatched Free-Text Replies:**", pres["unmatchedReplies"])
 
-                if health.get("dryRun") and pres["recipients"]:
-                    with st.expander("Test Parent Reply"):
+                if pres["recipients"]:
+                    with st.expander("Record Parent Reply"):
                         with st.form("sim_reply_form"):
                             sr_roll = st.selectbox("Recipient Roll", [r["roll_no"] for r in pres["recipients"]])
                             sr_opt = st.selectbox(
@@ -1017,7 +1026,7 @@ elif nav == "messages":
                                 format_func=lambda idx: "— Free-text only —" if idx is None else pres["poll"]["options"][idx],
                             )
                             sr_txt = st.text_input("Or Free-Text Reply", placeholder="Can we meet at 5 PM?")
-                            if st.form_submit_button("Simulate Reply"):
+                            if st.form_submit_button("Record Reply"):
                                 try:
                                     client.request(
                                         "POST",
