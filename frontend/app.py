@@ -161,7 +161,7 @@ if not st.session_state["token"] and "token" in st.query_params:
             st.session_state["proctor"] = me_res["proctor"]
         except Exception:
             st.query_params.pop("token", None)
-        st.query_params.pop("tab", None)
+            st.query_params.pop("tab", None)
 
 # Fetch health on load
 try:
@@ -287,27 +287,25 @@ with st.sidebar:
         "audit": "Activity Log",
     }
     nav_keys = list(nav_labels.keys())
-    if "workspace_nav" not in st.session_state or st.session_state["workspace_nav"] not in nav_keys:
+    if "active_tab" not in st.session_state or st.session_state["active_tab"] not in nav_keys:
         qp_tab = st.query_params.get("tab")
-        st.session_state["workspace_nav"] = qp_tab if qp_tab in nav_keys else "ranges"
+        st.session_state["active_tab"] = qp_tab if qp_tab in nav_keys else "ranges"
 
-    def _sync_nav_query_param():
-        st.query_params["tab"] = st.session_state["workspace_nav"]
+    for k in nav_keys:
+        btn_type = "primary" if st.session_state["active_tab"] == k else "secondary"
+        if st.button(nav_labels[k], key=f"nav_btn_{k}", type=btn_type, width="stretch"):
+            st.session_state["active_tab"] = k
+            st.query_params["tab"] = k
+            st.rerun()
 
-    nav = st.radio(
-        "Workspace",
-        nav_keys,
-        key="workspace_nav",
-        format_func=lambda option: nav_labels[option],
-        on_change=_sync_nav_query_param,
-        label_visibility="collapsed",
-    )
+    nav = st.session_state["active_tab"]
     if st.query_params.get("tab") != nav:
         st.query_params["tab"] = nav
     st.divider()
     if st.button("Sign Out", width="stretch"):
         st.session_state["token"] = None
         st.session_state["proctor"] = None
+        st.session_state.pop("active_tab", None)
         st.query_params.pop("token", None)
         st.query_params.pop("tab", None)
         st.rerun()

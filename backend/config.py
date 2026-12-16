@@ -14,6 +14,7 @@ class AppConfig:
     port: int
     dry_run: bool
     db_path: str
+    database_url: str
     jwt_secret: str
     gemini_api_key: str
     gemini_model: str
@@ -40,6 +41,7 @@ def load_config(overrides: dict | None = None) -> AppConfig:
         or os.getenv("DB_PATH")
         or (Path.cwd() / "data" / "proctor.db")
     )
+    database_url = str(ov.get("database_url") or os.getenv("DATABASE_URL") or "").strip()
     jwt_secret = str(ov.get("jwt_secret") or os.getenv("JWT_SECRET") or EPHEMERAL_JWT_SECRET)
     whatsapp_token = str(ov.get("whatsapp_token") or os.getenv("WHATSAPP_TOKEN") or "")
     whatsapp_phone_number_id = str(
@@ -69,6 +71,7 @@ def load_config(overrides: dict | None = None) -> AppConfig:
         port=port,
         dry_run=dry_run,
         db_path=db_path,
+        database_url=database_url,
         jwt_secret=jwt_secret,
         gemini_api_key=str(ov.get("gemini_api_key") or os.getenv("GEMINI_API_KEY") or ""),
         gemini_model=str(ov.get("gemini_model") or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"),

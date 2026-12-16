@@ -25,7 +25,7 @@ def create_app(
     whatsapp_options: dict | None = None,
 ) -> FastAPI:
     cfg = config or load_config()
-    conn = db or init_database(cfg.db_path)
+    conn = db or init_database(cfg.db_path, cfg.database_url)
     seed_demo_data(conn)
 
     app = FastAPI(title="Proctor Agent API", version="2.0.0")

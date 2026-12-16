@@ -1,24 +1,156 @@
 import json
+import re
 import sqlite3
+import threading
 from pathlib import Path
 import bcrypt
+
+
+_PG_NOW_EXPR = "to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"
+
+
+def _replace_qmarks(sql: str) -> str:
+    """Replace SQLite ? placeholders with PostgreSQL %s outside single-quoted literals."""
+    out: list[str] = []
+    in_quote = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            out.append(ch)
+            if in_quote and i + 1 < n and sql[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_quote = not in_quote
+        elif ch == "?" and not in_quote:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _translate_sql_for_postgres(sql: str) -> tuple[str, bool]:
+    """Convert SQLite-flavored SQL into PostgreSQL-compatible SQL and flag if RETURNING id applies."""
+    converted = _replace_qmarks(sql.strip().rstrip(";"))
+    converted = re.sub(r"datetime\s*\(\s*'now'\s*\)", _PG_NOW_EXPR, converted, flags=re.IGNORECASE)
+
+    ignore_conflict = False
+    if re.match(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\b", converted, flags=re.IGNORECASE):
+        converted = re.sub(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", converted, flags=re.IGNORECASE)
+        ignore_conflict = True
+
+    if ignore_conflict and "ON CONFLICT" not in converted.upper():
+        converted = f"{converted} ON CONFLICT DO NOTHING"
+
+    is_insert = bool(re.match(r"^\s*INSERT\s+INTO\b", converted, flags=re.IGNORECASE))
+    wants_returning_id = (
+        is_insert
+        and not ignore_conflict
+        and "RETURNING" not in converted.upper()
+        and "ON CONFLICT DO NOTHING" not in converted.upper()
+    )
+    if wants_returning_id:
+        converted = f"{converted} RETURNING id"
+    return converted, wants_returning_id
+
+
+class PostgresCursorWrapper:
+    def __init__(self, rows: list[dict] | None = None, lastrowid: int | None = None):
+        self._rows = rows or []
+        self._idx = 0
+        self.lastrowid = lastrowid
+
+    def fetchone(self) -> dict | None:
+        if self._idx >= len(self._rows):
+            return None
+        row = self._rows[self._idx]
+        self._idx += 1
+        return row
+
+    def fetchall(self) -> list[dict]:
+        rem = self._rows[self._idx :]
+        self._idx = len(self._rows)
+        return rem
+
+
+class PostgresConnection:
+    """Thread-safe psycopg wrapper matching the sqlite3.Connection API used by the app."""
+
+    def __init__(self, dsn: str):
+        import psycopg
+        from psycopg.rows import dict_row
+
+        self._dsn = dsn
+        self._psycopg = psycopg
+        self._dict_row = dict_row
+        self._lock = threading.RLock()
+        self._in_tx = 0
+        self._conn = self._connect()
+
+    def _connect(self):
+        return self._psycopg.connect(self._dsn, row_factory=self._dict_row, autocommit=False)
+
+    def _reconnect_if_needed(self) -> None:
+        if self._conn.closed:
+            self._conn = self._connect()
+
+    def execute(self, sql: str, params: tuple | list = ()) -> PostgresCursorWrapper:
+        pg_sql, wants_returning_id = _translate_sql_for_postgres(sql)
+        with self._lock:
+            for attempt in range(2):
+                try:
+                    self._reconnect_if_needed()
+                    with self._conn.cursor() as cur:
+                        cur.execute(pg_sql, tuple(params) if params else ())
+                        rows = cur.fetchall() if cur.description else []
+                    if self._in_tx == 0:
+                        self._conn.commit()
+                    lastrowid = rows[0]["id"] if (wants_returning_id and rows and "id" in rows[0]) else None
+                    return PostgresCursorWrapper(rows=rows, lastrowid=lastrowid)
+                except (self._psycopg.OperationalError, self._psycopg.InterfaceError):
+                    if self._in_tx > 0 or attempt == 1:
+                        raise
+                    try:
+                        self._conn.close()
+                    except Exception:
+                        pass
+                    self._conn = self._connect()
+            return PostgresCursorWrapper()
+
+    def commit(self) -> None:
+        with self._lock:
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self):
+        self._lock.acquire()
+        self._reconnect_if_needed()
+        self._in_tx += 1
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            self._in_tx -= 1
+            if self._in_tx == 0:
+                if exc_type is not None:
+                    self._conn.rollback()
+                else:
+                    self._conn.commit()
+        finally:
+            self._lock.release()
 
 
 def _dict_factory(cursor: sqlite3.Cursor, row: tuple) -> dict:
     return {col[0]: row[idx] for idx, col in enumerate(cursor.description)}
 
 
-def init_database(db_path: str) -> sqlite3.Connection:
-    if db_path != ":memory:":
-        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-
-    conn = sqlite3.connect(db_path, check_same_thread=False)
-    conn.row_factory = _dict_factory
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
-
-    conn.executescript(
-        """
+_SCHEMA_SQL = """
         CREATE TABLE IF NOT EXISTS proctors (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           name TEXT NOT NULL,
@@ -174,8 +306,31 @@ def init_database(db_path: str) -> sqlite3.Connection:
           created_at TEXT NOT NULL DEFAULT (datetime('now')),
           FOREIGN KEY (proctor_id) REFERENCES proctors(id) ON DELETE CASCADE
         );
-        """
-    )
+"""
+
+
+def init_database(db_path: str, database_url: str = "") -> sqlite3.Connection | PostgresConnection:
+    if database_url:
+        conn = PostgresConnection(database_url)
+        pg_schema = (
+            _SCHEMA_SQL.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+            .replace("DEFAULT (datetime('now'))", f"DEFAULT ({_PG_NOW_EXPR})")
+        )
+        with conn:
+            for stmt in pg_schema.split(";"):
+                clean_stmt = stmt.strip()
+                if clean_stmt:
+                    conn.execute(clean_stmt)
+        return conn
+
+    if db_path != ":memory:":
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn.row_factory = _dict_factory
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.executescript(_SCHEMA_SQL)
 
     def ensure_column(table: str, col_name: str, col_def: str) -> None:
         cols = conn.execute(f"PRAGMA table_info({table})").fetchall()
