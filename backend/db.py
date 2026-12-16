@@ -58,10 +58,11 @@ def _translate_sql_for_postgres(sql: str) -> tuple[str, bool]:
 
 
 class PostgresCursorWrapper:
-    def __init__(self, rows: list[dict] | None = None, lastrowid: int | None = None):
+    def __init__(self, rows: list[dict] | None = None, lastrowid: int | None = None, rowcount: int = 0):
         self._rows = rows or []
         self._idx = 0
         self.lastrowid = lastrowid
+        self.rowcount = rowcount
 
     def fetchone(self) -> dict | None:
         if self._idx >= len(self._rows):
@@ -106,10 +107,11 @@ class PostgresConnection:
                     with self._conn.cursor() as cur:
                         cur.execute(pg_sql, tuple(params) if params else ())
                         rows = cur.fetchall() if cur.description else []
+                        rowcount = cur.rowcount if cur.rowcount is not None else 0
                     if self._in_tx == 0:
                         self._conn.commit()
                     lastrowid = rows[0]["id"] if (wants_returning_id and rows and "id" in rows[0]) else None
-                    return PostgresCursorWrapper(rows=rows, lastrowid=lastrowid)
+                    return PostgresCursorWrapper(rows=rows, lastrowid=lastrowid, rowcount=rowcount)
                 except (self._psycopg.OperationalError, self._psycopg.InterfaceError):
                     if self._in_tx > 0 or attempt == 1:
                         raise
