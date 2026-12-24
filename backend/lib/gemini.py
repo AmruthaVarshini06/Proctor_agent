@@ -4,6 +4,7 @@ import re
 from typing import Any, Callable
 from google import genai
 from google.genai import types
+from .groq_client import groq_chat
 
 ALLOWED_IMPORT_FIELDS = [
     "roll_no",
@@ -37,6 +38,38 @@ def create_gemini_client(api_key: str) -> genai.Client:
     return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=25000))
 
 
+def _parse_header_mappings(raw_text: str, sanitized_headers: list[str]) -> dict[str, str]:
+    parsed = json.loads(raw_text)
+    items = parsed.get("mappings") if isinstance(parsed.get("mappings"), list) else []
+    mapped = {}
+    for item in items:
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("header"), str)
+            and isinstance(item.get("field"), str)
+            and item["header"] in sanitized_headers
+            and item["field"] in ALLOWED_IMPORT_FIELDS
+            and item["field"] != "ignore"
+        ):
+            mapped[item["header"]] = item["field"]
+    return mapped
+
+
+def _map_headers_with_groq(system_instruction: str, prompt_text: str, sanitized_headers: list[str]) -> dict | None:
+    raw = groq_chat(
+        system_instruction=system_instruction + ' Return JSON: {"mappings": [{"header": "...", "field": "..."}]}',
+        user_prompt=prompt_text,
+        json_mode=True,
+    )
+    if not raw:
+        return None
+    try:
+        mapped = _parse_header_mappings(raw, sanitized_headers)
+        return {"ok": True, "status": "mapped", "mappings": mapped}
+    except Exception:
+        return None
+
+
 def map_unfamiliar_headers_with_gemini(
     *,
     headers: list[str],
@@ -45,15 +78,6 @@ def map_unfamiliar_headers_with_gemini(
     api_key: str | None = None,
     generate_fn: Callable[[Any], Any] | None = None,
 ) -> dict:
-    key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
-    if not key and not generate_fn:
-        return {
-            "ok": False,
-            "status": "unconfigured",
-            "mappings": {},
-            "error": "GEMINI_API_KEY is not configured.",
-        }
-
     sanitized_headers = [str(h or "")[:80] for h in headers[:30]]
     bounded_rows = [
         [str(cell or "")[:120] for cell in row[: len(sanitized_headers)]]
@@ -68,6 +92,18 @@ def map_unfamiliar_headers_with_gemini(
         'Use "ignore" if a column does not match any allowed field.'
     )
     prompt_text = f"Map these spreadsheet columns to canonical student fields:\n{json.dumps(payload)}"
+
+    key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
+    if not key and not generate_fn:
+        groq_res = _map_headers_with_groq(system_instruction, prompt_text, sanitized_headers)
+        if groq_res:
+            return groq_res
+        return {
+            "ok": False,
+            "status": "unconfigured",
+            "mappings": {},
+            "error": "GEMINI_API_KEY is not configured.",
+        }
 
     schema = types.Schema(
         type=types.Type.OBJECT,
@@ -104,22 +140,13 @@ def map_unfamiliar_headers_with_gemini(
             )
             raw_text = (response.text or "{}").strip()
 
-        parsed = json.loads(raw_text)
-        items = parsed.get("mappings") if isinstance(parsed.get("mappings"), list) else []
-        mapped = {}
-        for item in items:
-            if (
-                isinstance(item, dict)
-                and isinstance(item.get("header"), str)
-                and isinstance(item.get("field"), str)
-                and item["header"] in sanitized_headers
-                and item["field"] in ALLOWED_IMPORT_FIELDS
-                and item["field"] != "ignore"
-            ):
-                mapped[item["header"]] = item["field"]
-
+        mapped = _parse_header_mappings(raw_text, sanitized_headers)
         return {"ok": True, "status": "mapped", "mappings": mapped}
     except Exception as exc:
+        if not generate_fn:
+            groq_res = _map_headers_with_groq(system_instruction, prompt_text, sanitized_headers)
+            if groq_res:
+                return groq_res
         return {"ok": False, "status": "failed", "mappings": {}, "error": str(exc) or "Gemini column mapping failed."}
 
 
@@ -296,17 +323,6 @@ def parse_import_attributes_with_gemini(
         return {"ok": False, "error": "Please describe which attributes you want to import."}
 
     canonical_fields = [f for f in ALLOWED_IMPORT_FIELDS if f != "ignore"]
-    key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
-
-    if not key and not generate_fn:
-        selected = resolve_requested_fields_deterministically(clean_instruction)
-        return {
-            "ok": True,
-            "usedGemini": False,
-            "selectedFields": selected,
-            "summary": f"Selected {len(selected)} attribute(s) using built-in matching (Gemini API key not configured).",
-        }
-
     sanitized_headers = [str(h or "")[:80] for h in (headers or [])[:30]]
     system_instruction = (
         "You help a university proctor choose which canonical student attributes to extract from uploaded files. "
@@ -315,6 +331,44 @@ def parse_import_attributes_with_gemini(
         'Always include "roll_no" because it is required to identify students.'
     )
     prompt_text = json.dumps({"instruction": clean_instruction, "availableHeaders": sanitized_headers})
+
+    def _try_groq_select() -> dict | None:
+        raw = groq_chat(
+            system_instruction=system_instruction + ' Return JSON: {"selectedFields": [...], "summary": "..."}',
+            user_prompt=prompt_text,
+            json_mode=True,
+        )
+        if not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            return None
+        raw_list = parsed.get("selectedFields") if isinstance(parsed.get("selectedFields"), list) else []
+        valid_list = ["roll_no"]
+        for f in raw_list:
+            if f in canonical_fields and f not in valid_list:
+                valid_list.append(f)
+        if len(valid_list) <= 1:
+            for f in resolve_requested_fields_deterministically(clean_instruction):
+                if f not in valid_list:
+                    valid_list.append(f)
+        summary = str(parsed.get("summary") or "").strip()[:200] or f"Selected {len(valid_list)} attribute(s) for import."
+        return {"ok": True, "usedGemini": False, "usedGroq": True, "selectedFields": valid_list, "summary": summary}
+
+    key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
+
+    if not key and not generate_fn:
+        groq_res = _try_groq_select()
+        if groq_res:
+            return groq_res
+        selected = resolve_requested_fields_deterministically(clean_instruction)
+        return {
+            "ok": True,
+            "usedGemini": False,
+            "selectedFields": selected,
+            "summary": f"Selected {len(selected)} attribute(s) using built-in matching (Gemini API key not configured).",
+        }
 
     schema = types.Schema(
         type=types.Type.OBJECT,
@@ -360,6 +414,10 @@ def parse_import_attributes_with_gemini(
         summary = str(parsed.get("summary") or "").strip()[:200] or f"Selected {len(valid_list)} attribute(s) for import."
         return {"ok": True, "usedGemini": True, "selectedFields": valid_list, "summary": summary}
     except Exception as exc:
+        if not generate_fn:
+            groq_res = _try_groq_select()
+            if groq_res:
+                return groq_res
         fallback = resolve_requested_fields_deterministically(clean_instruction)
         return {
             "ok": True,

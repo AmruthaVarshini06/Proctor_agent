@@ -4,6 +4,7 @@ from collections import defaultdict
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from ..auth import SlidingWindowRateLimiter
+from ..lib.agent_runner import triage_parent_sms_reply
 from ..lib.phone import mask_phone
 from ..lib.poll_replies import record_interactive_poll_reply, record_unmatched_poll_reply
 from ..lib.whatsapp import (
@@ -266,3 +267,158 @@ async def receive_webhook(request: Request):
         "pollRepliesProcessed": poll_replies_processed,
         "unmatchedRepliesProcessed": unmatched_processed,
     }
+
+
+@router.post("/sms")
+async def receive_sms_webhook(request: Request):
+    """Receive forwarded incoming parent SMS replies (STOP opt-outs and poll votes)."""
+    _webhook_limiter.check(request.client.host if request.client else "local")
+    db = request.app.state.db
+    config = request.app.state.config
+
+    expected_tok = str(config.android_sms_gateway_token or "").strip()
+    if expected_tok:
+        provided = (
+            request.headers.get("authorization")
+            or request.headers.get("x-sms-token")
+            or request.query_params.get("token")
+            or ""
+        ).strip()
+        if provided != expected_tok:
+            raise HTTPException(status_code=401, detail="Invalid SMS webhook token.")
+
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+    else:
+        form = await request.form()
+        payload = dict(form)
+
+    nested = payload.get("payload") if isinstance(payload.get("payload"), dict) else (
+        payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    )
+    raw_from = (
+        payload.get("from")
+        or payload.get("sender")
+        or payload.get("phone")
+        or payload.get("phoneNumber")
+        or nested.get("phoneNumber")
+        or nested.get("from")
+        or nested.get("sender")
+        or ""
+    )
+    raw_text = (
+        payload.get("message")
+        or payload.get("text")
+        or payload.get("body")
+        or nested.get("message")
+        or nested.get("text")
+        or ""
+    )
+    sender_phone = normalize_webhook_phone(str(raw_from))
+    text = str(raw_text or "").strip()
+    if not sender_phone or not text:
+        raise HTTPException(status_code=400, detail="Both sender phone ('from') and 'message' are required.")
+
+    norm_text = re.sub(r"\s+", " ", text).strip().upper()
+    if norm_text in STOP_KEYWORDS:
+        with db:
+            matching = db.execute(
+                "SELECT id, proctor_id, roll_no FROM students WHERE parent_phone = ?",
+                (sender_phone,),
+            ).fetchall()
+            if matching:
+                db.execute(
+                    "UPDATE students SET opted_out = 1, updated_at = datetime('now') WHERE parent_phone = ?",
+                    (sender_phone,),
+                )
+                by_proctor = defaultdict(list)
+                for s in matching:
+                    by_proctor[s["proctor_id"]].append(s["roll_no"])
+                for p_id, rolls in by_proctor.items():
+                    db.execute(
+                        "INSERT INTO audit_logs (proctor_id, action, details_json) VALUES (?, ?, ?)",
+                        (
+                            p_id,
+                            "PARENT_OPT_OUT_VIA_SMS",
+                            json.dumps({"keyword": norm_text, "rollNos": rolls, "phoneMasked": mask_phone(sender_phone)}),
+                        ),
+                    )
+        return {"ok": True, "type": "opt_out", "updated": len(matching)}
+
+    target = db.execute(
+        """
+        SELECT pr.id, pr.proctor_id, pr.poll_id, pr.student_id, pr.roll_no, pr.parent_phone, p.options_json
+        FROM poll_recipients pr
+        JOIN polls p ON p.id = pr.poll_id
+        WHERE pr.parent_phone = ? AND p.status IN ('sent', 'closed')
+        ORDER BY CASE WHEN p.status = 'sent' THEN 0 ELSE 1 END, pr.id DESC
+        LIMIT 1
+        """,
+        (sender_phone,),
+    ).fetchone()
+    if not target:
+        matching_students = db.execute(
+            "SELECT id, proctor_id, roll_no FROM students WHERE parent_phone = ?",
+            (sender_phone,),
+        ).fetchall()
+        if not matching_students:
+            return {"ok": True, "type": "ignored", "reason": "No matching student or active poll recipient."}
+        triage = triage_parent_sms_reply(text)
+        tag = triage["tag"]
+        with db:
+            for st_row in matching_students:
+                db.execute(
+                    """
+                    INSERT INTO counselling_notes (proctor_id, student_id, roll_no, note_text, follow_up_date)
+                    VALUES (?, ?, ?, ?, '')
+                    """,
+                    (
+                        st_row["proctor_id"],
+                        st_row["id"],
+                        st_row["roll_no"],
+                        f"[Parent SMS | {tag}] {text}"[:1000],
+                    ),
+                )
+        return {"ok": True, "type": "parent_sms", "tag": tag, "urgent": triage["urgent"], "saved": len(matching_students)}
+
+    try:
+        options = json.loads(target.get("options_json") or "[]")
+    except Exception:
+        options = []
+
+    matched_idx = None
+    if text.isdigit():
+        num = int(text)
+        if 1 <= num <= len(options):
+            matched_idx = num - 1
+    if matched_idx is None:
+        lower_txt = text.lower()
+        for idx, opt in enumerate(options):
+            if str(opt).strip().lower() == lower_txt:
+                matched_idx = idx
+                break
+
+    with db:
+        if matched_idx is not None:
+            res = record_interactive_poll_reply(
+                db=db,
+                poll_recipient_id=target["id"],
+                option_index=matched_idx,
+                sender_phone=sender_phone,
+                source="sms_webhook",
+            )
+            return {"ok": True, "type": "poll_reply", **res}
+        record_unmatched_poll_reply(
+            db=db,
+            proctor_id=target["proctor_id"],
+            poll_id=target["poll_id"],
+            student_id=target["student_id"],
+            roll_no=target["roll_no"],
+            parent_phone=target["parent_phone"],
+            reply_text=text,
+        )
+    return {"ok": True, "type": "free_text", "rollNo": target["roll_no"]}

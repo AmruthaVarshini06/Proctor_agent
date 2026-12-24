@@ -220,10 +220,26 @@ def send_android_sms_gateway_message(
     if not clean_url or not digits:
         return {"ok": False, "windowError": False, "errorCode": 0, "errorMessage": "Invalid Android SMS Gateway URL or recipient phone."}
 
+    is_sms_gate = (
+        "sms-gate.app" in clean_url.lower()
+        or "/3rdparty/" in clean_url.lower()
+        or clean_url.rstrip("/").lower().endswith("/message")
+        or clean_url.rstrip("/").lower().endswith("/messages")
+    )
+
     headers = {"Content-Type": "application/json; charset=utf-8"}
-    if token:
-        headers["Authorization"] = str(token).strip()
-    payload = {"to": f"+{digits}", "message": str(body or "")}
+    clean_tok = str(token or "").strip()
+    if clean_tok:
+        if is_sms_gate and not clean_tok.lower().startswith(("basic ", "bearer ")) and ":" in clean_tok:
+            b64_creds = base64.b64encode(clean_tok.encode("utf-8")).decode("ascii")
+            headers["Authorization"] = f"Basic {b64_creds}"
+        else:
+            headers["Authorization"] = clean_tok
+
+    if is_sms_gate:
+        payload = {"phoneNumbers": [f"+{digits}"], "textMessage": {"text": str(body or "")}}
+    else:
+        payload = {"to": f"+{digits}", "message": str(body or "")}
 
     try:
         if post_fn:

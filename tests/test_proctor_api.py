@@ -238,6 +238,40 @@ def test_dry_run_approval_leak_scanner_and_polls():
     assert csv_res.status_code == 200
     assert "24B11IT001" in csv_res.text
 
+    note_res = client.post(
+        "/api/proctor/students/24B11IT001/notes",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"noteText": "Counselled student on attendance.", "followUpDate": "2026-12-28"},
+    )
+    assert note_res.status_code == 201
+
+    sms_wh = client.post(
+        "/webhook/sms",
+        headers={"X-SMS-Token": _cfg.android_sms_gateway_token} if _cfg.android_sms_gateway_token else {},
+        json={"from": "+919000000101", "message": "2"},
+    )
+    assert sms_wh.status_code == 200
+    assert sms_wh.json()["type"] == "poll_reply"
+
+    tl_res = client.get("/api/proctor/students/24B11IT001/timeline", headers={"Authorization": f"Bearer {token}"})
+    assert tl_res.status_code == 200
+    tl_body = tl_res.json()
+    assert tl_body["student"]["roll_no"] == "24B11IT001"
+    assert tl_body["summary"]["messagesSent"] == 1
+    assert tl_body["summary"]["pollsSent"] == 1
+    assert tl_body["summary"]["parentResponses"] == 2
+    assert tl_body["summary"]["counsellingNotes"] == 1
+    kinds = {ev["kind"] for ev in tl_body["timeline"]}
+    assert {"message_sent", "poll_sent", "parent_reply", "counselling_note"}.issubset(kinds)
+
+    clr_res = client.post(
+        "/api/proctor/students/clear-attribute",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"field": "mid1_marks", "rollNo": "24B11IT001"},
+    )
+    assert clr_res.status_code == 200
+    assert clr_res.json()["updated"] == 1
+
 
 def test_live_android_sms_and_webhook_stop():
     sent_calls = []

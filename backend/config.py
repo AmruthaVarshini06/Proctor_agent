@@ -18,6 +18,8 @@ class AppConfig:
     jwt_secret: str
     gemini_api_key: str
     gemini_model: str
+    groq_api_key: str
+    groq_model: str
     whatsapp_provider: str
     whatsapp_token: str
     whatsapp_phone_number_id: str
@@ -75,6 +77,8 @@ def load_config(overrides: dict | None = None) -> AppConfig:
         jwt_secret=jwt_secret,
         gemini_api_key=str(ov.get("gemini_api_key") or os.getenv("GEMINI_API_KEY") or ""),
         gemini_model=str(ov.get("gemini_model") or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"),
+        groq_api_key=str(ov.get("groq_api_key") or os.getenv("GROQ_API_KEY") or ""),
+        groq_model=str(ov.get("groq_model") or os.getenv("GROQ_MODEL") or "llama-3.1-8b-instant"),
         whatsapp_provider=str(provider_raw).strip().lower(),
         whatsapp_token=whatsapp_token,
         whatsapp_phone_number_id=whatsapp_phone_number_id,

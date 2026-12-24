@@ -81,6 +81,7 @@ class AssistantBody(BaseModel):
 class ConfirmBody(BaseModel):
     rows: list[dict] = []
     consentConfirmed: bool = False
+    updateExistingOnly: bool = False
 
 
 @router.post("/preview")
@@ -489,13 +490,29 @@ def import_confirm(body: ConfirmBody, request: Request, proctor: dict = Depends(
             safe_phone = phone_check["normalized"] if phone_check["valid"] else ""
 
             existing = db.execute(
-                "SELECT id, name, consent_confirmed_at FROM students WHERE proctor_id = ? AND roll_no = ?",
+                """
+                SELECT id, name, consent_confirmed_at,
+                       mid1_marks, mid2_marks, semester_results,
+                       attendance, fee_due, course_reg_status
+                FROM students
+                WHERE proctor_id = ? AND roll_no = ?
+                """,
                 (proctor["id"], ownership["normalized"]),
             ).fetchone()
+            if body.updateExistingOnly and not existing:
+                rejected += 1
+                continue
             name = clean_cell(item.get("name"))
             if not existing and not name:
                 rejected += 1
                 continue
+
+            new_mid1 = clean_cell(item.get("mid1_marks"), 40)
+            new_mid2 = clean_cell(item.get("mid2_marks"), 40)
+            new_sem = clean_cell(item.get("semester_results"), 60)
+            new_att = clean_cell(item.get("attendance"), 40)
+            new_fee = clean_cell(item.get("fee_due"), 40)
+            new_reg = clean_cell(item.get("course_reg_status"), 60)
 
             consent_ts = (
                 datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -529,16 +546,41 @@ def import_confirm(body: ConfirmBody, request: Request, proctor: dict = Depends(
                     clean_cell(item.get("parent_name")),
                     safe_phone,
                     consent_ts,
-                    clean_cell(item.get("mid1_marks"), 40),
-                    clean_cell(item.get("mid2_marks"), 40),
-                    clean_cell(item.get("semester_results"), 60),
-                    clean_cell(item.get("attendance"), 40),
-                    clean_cell(item.get("fee_due"), 40),
-                    clean_cell(item.get("course_reg_status"), 60),
+                    new_mid1,
+                    new_mid2,
+                    new_sem,
+                    new_att,
+                    new_fee,
+                    new_reg,
                 ),
             )
             if existing:
                 updated += 1
+                sync_changes = []
+                for col_key, label, new_val in (
+                    ("attendance", "Attendance", new_att),
+                    ("mid1_marks", "Mid-1", new_mid1),
+                    ("mid2_marks", "Mid-2", new_mid2),
+                    ("semester_results", "CGPA", new_sem),
+                    ("fee_due", "Fee Due", new_fee),
+                    ("course_reg_status", "Course Reg", new_reg),
+                ):
+                    old_val = str(existing[col_key] or "").strip()
+                    if new_val and new_val != old_val:
+                        sync_changes.append(f"{label}: {old_val or '—'} → {new_val}")
+                if sync_changes:
+                    db.execute(
+                        """
+                        INSERT INTO counselling_notes (proctor_id, student_id, roll_no, note_text, follow_up_date)
+                        VALUES (?, ?, ?, ?, '')
+                        """,
+                        (
+                            proctor["id"],
+                            existing["id"],
+                            ownership["normalized"],
+                            f"[Academic Sync] {'; '.join(sync_changes)}"[:1000],
+                        ),
+                    )
             else:
                 created += 1
 

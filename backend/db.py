@@ -273,6 +273,18 @@ _SCHEMA_SQL = """
           created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
 
+        CREATE TABLE IF NOT EXISTS counselling_notes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          proctor_id INTEGER NOT NULL,
+          student_id INTEGER NOT NULL,
+          roll_no TEXT NOT NULL,
+          note_text TEXT NOT NULL,
+          follow_up_date TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (proctor_id) REFERENCES proctors(id) ON DELETE CASCADE,
+          FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS poll_recipients (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           poll_id INTEGER NOT NULL,

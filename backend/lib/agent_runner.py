@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sqlite3
@@ -12,6 +13,7 @@ from .draft_validator import (
     validate_draft_template,
     verify_translation_placeholders,
 )
+from .groq_client import groq_chat
 
 
 def build_agent_system_instruction(proctor: dict) -> str:
@@ -165,6 +167,57 @@ def _generate_content_with_retry(client: genai.Client, *, model: str, contents: 
             time.sleep(0.8 * (attempt + 1))
 
 
+def _run_agent_with_groq(db: sqlite3.Connection, proctor: dict, clean_task: str) -> dict | None:
+    system_instruction = (
+        build_agent_system_instruction(proctor)
+        + "\n\nRespond ONLY with a single JSON object in one of these exact shapes:\n"
+        '1. {"action": "create_message_draft", "args": {"title": "...", "templateText": "...", "recipientFilter": "all|low_attendance|fee_due|reg_pending"}, "reply": "..."}\n'
+        '2. {"action": "create_poll_draft", "args": {"question": "...", "options": ["Option 1", "Option 2"], "recipientFilter": "all|low_attendance|fee_due|reg_pending"}, "reply": "..."}\n'
+        '3. {"action": "clarify", "args": {}, "reply": "..."}'
+    )
+    raw = groq_chat(system_instruction=system_instruction, user_prompt=clean_task, json_mode=True)
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+
+    action = str(parsed.get("action") or "").strip()
+    args = parsed.get("args") if isinstance(parsed.get("args"), dict) else {}
+    reply = str(parsed.get("reply") or "").strip()
+
+    if action in ("create_message_draft", "create_poll_draft"):
+        tool_result = execute_locked_agent_tool(
+            db=db, proctor=proctor, tool_name=action, args=dict(args)
+        )
+        created_drafts = [tool_result["draft"]] if action == "create_message_draft" and tool_result.get("ok") and tool_result.get("draft") else []
+        created_polls = [tool_result["poll"]] if action == "create_poll_draft" and tool_result.get("ok") and tool_result.get("poll") else []
+        if tool_result.get("ok"):
+            return {
+                "ok": True,
+                "status": "completed",
+                "reply": reply or "Draft created. Please review and edit it below before previewing recipients.",
+                "toolCalls": [{"name": action, "ok": True}],
+                "createdDrafts": created_drafts,
+                "createdPolls": created_polls,
+            }
+        return None
+
+    if action == "clarify" and reply:
+        return {
+            "ok": True,
+            "status": "completed",
+            "reply": reply,
+            "toolCalls": [],
+            "createdDrafts": [],
+            "createdPolls": [],
+        }
+    return None
+
+
 def run_proctor_agent(
     *,
     db: sqlite3.Connection,
@@ -180,10 +233,16 @@ def run_proctor_agent(
 
     key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
     if not key and not generate_fn:
+        groq_res = _run_agent_with_groq(db, proctor, clean_task)
+        if groq_res:
+            return groq_res
+        fb = _deterministic_agent_fallback(db, proctor, clean_task)
+        if fb:
+            return fb
         return {
             "ok": False,
             "status": "unconfigured",
-            "error": "GEMINI_API_KEY is not configured. Use the manual draft forms below.",
+            "error": "GEMINI_API_KEY / GROQ_API_KEY is not configured. Use the manual draft forms below.",
         }
 
     system_instruction = build_agent_system_instruction(proctor)
@@ -261,6 +320,10 @@ def run_proctor_agent(
             "createdPolls": created_polls,
         }
     except Exception as exc:
+        if not generate_fn:
+            groq_res = _run_agent_with_groq(db, proctor, clean_task)
+            if groq_res:
+                return groq_res
         err_str = str(exc) or ""
         if any(tok in err_str.upper() for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "TIMEOUT")):
             fb = _deterministic_agent_fallback(db, proctor, clean_task)
@@ -317,15 +380,22 @@ def translate_draft_with_gemini(
     if target_language not in ("Telugu", "Hindi"):
         return {"ok": False, "error": "Only Telugu or Hindi translation is supported."}
 
-    key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
-    if not key and not generate_fn:
-        return {"ok": False, "error": "GEMINI_API_KEY is not configured."}
-
     system_instruction = (
         f"Translate the given university parent message template into {target_language}. "
         "CRITICAL: Keep every placeholder inside curly braces like {student_name}, {roll_no}, {mid2_marks}, {attendance}, {fee_due} EXACTLY unchanged in English. "
         "Do not add new curly braces or translate placeholder names. Output only the translated template text."
     )
+
+    key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
+    if not key and not generate_fn:
+        groq_text = groq_chat(system_instruction=system_instruction, user_prompt=template_text)
+        if groq_text:
+            clean_groq = groq_text.strip()
+            placeholder_check = verify_translation_placeholders(template_text, clean_groq)
+            template_check = validate_draft_template(clean_groq, owned_students or [])
+            if placeholder_check["valid"] and template_check["valid"]:
+                return {"ok": True, "translatedText": clean_groq, "targetLanguage": target_language}
+        return {"ok": False, "error": "GEMINI_API_KEY is not configured."}
 
     try:
         if generate_fn:
@@ -351,6 +421,14 @@ def translate_draft_with_gemini(
 
         return {"ok": True, "translatedText": translated_text, "targetLanguage": target_language}
     except Exception as exc:
+        if not generate_fn:
+            groq_text = groq_chat(system_instruction=system_instruction, user_prompt=template_text)
+            if groq_text:
+                clean_groq = groq_text.strip()
+                placeholder_check = verify_translation_placeholders(template_text, clean_groq)
+                template_check = validate_draft_template(clean_groq, owned_students or [])
+                if placeholder_check["valid"] and template_check["valid"]:
+                    return {"ok": True, "translatedText": clean_groq, "targetLanguage": target_language}
         if _is_transient_gemini_error(exc):
             if not generate_fn:
                 fb_text = _fallback_translate_text(template_text, target_language)
@@ -361,3 +439,162 @@ def translate_draft_with_gemini(
                         return {"ok": True, "translatedText": fb_text, "targetLanguage": target_language}
             return {"ok": False, "error": "Gemini translation is temporarily busy. Please try again in a few seconds."}
         return {"ok": False, "error": str(exc) or "Translation failed."}
+
+
+def _deterministic_sms_triage(text: str) -> dict:
+    low = str(text or "").strip().lower()
+    if any(k in low for k in ("call me", "urgent", "emergency", "please call", "talk to you", "meet today", "problem")):
+        return {"tag": "Urgent Callback", "urgent": True}
+    if any(k in low for k in ("fever", "sick", "hospital", "medical", "doctor", "unwell", "absent", "leave", "health")):
+        return {"tag": "Medical / Absence", "urgent": False}
+    if any(k in low for k in ("fee", "fees", "pay", "payment", "due", "paid", "challan", "receipt")):
+        return {"tag": "Fee Commitment", "urgent": False}
+    if any(k in low for k in ("ok", "okay", "thank", "noted", "sure", "will do", "yes sir", "yes madam", "received")):
+        return {"tag": "Acknowledgement", "urgent": False}
+    return {"tag": "General Reply", "urgent": False}
+
+
+def triage_parent_sms_reply(text: str) -> dict:
+    clean = str(text or "").strip()[:500]
+    if not clean:
+        return {"tag": "General Reply", "urgent": False}
+
+    sys_inst = (
+        "Classify a parent's SMS reply to a university proctor into ONE tag: "
+        '"Urgent Callback", "Medical / Absence", "Fee Commitment", "Acknowledgement", or "General Reply". '
+        'Return JSON: {"tag": "...", "urgent": true|false}. Set urgent=true only if the parent asks for a callback or reports an urgent issue.'
+    )
+    raw = groq_chat(system_instruction=sys_inst, user_prompt=clean, json_mode=True, timeout=6.0)
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            allowed = {"Urgent Callback", "Medical / Absence", "Fee Commitment", "Acknowledgement", "General Reply"}
+            tag = str(parsed.get("tag") or "").strip()
+            if tag in allowed:
+                return {"tag": tag, "urgent": bool(parsed.get("urgent")) or tag == "Urgent Callback"}
+        except Exception:
+            pass
+    return _deterministic_sms_triage(clean)
+
+
+def _parse_num_prefix(val: Any) -> float | None:
+    m = re.search(r"-?\d+(?:\.\d+)?", str(val or ""))
+    return float(m.group(0)) if m else None
+
+
+def _deterministic_counselling_brief(student: dict, summary: dict, timeline: list[dict]) -> dict:
+    points: list[str] = []
+    att_num = _parse_num_prefix(student.get("attendance"))
+    if att_num is not None:
+        if att_num < 75.0:
+            points.append(f"Attendance is {student['attendance']} (below the 75% requirement) — needs immediate monitoring.")
+        else:
+            points.append(f"Attendance is satisfactory at {student['attendance']}.")
+    else:
+        points.append("Attendance has not been recorded yet.")
+
+    m1 = _parse_num_prefix(student.get("mid1_marks"))
+    m2 = _parse_num_prefix(student.get("mid2_marks"))
+    if m1 is not None and m2 is not None:
+        diff = m2 - m1
+        trend = "improved" if diff > 0 else ("dropped" if diff < 0 else "remained steady")
+        points.append(f"Midterm performance {trend} from Mid-1 ({student['mid1_marks']}) to Mid-2 ({student['mid2_marks']}).")
+    elif student.get("mid1_marks") or student.get("mid2_marks"):
+        points.append(f"Midterm marks recorded: Mid-1 {student.get('mid1_marks') or '—'}, Mid-2 {student.get('mid2_marks') or '—'}.")
+
+    fee_num = _parse_num_prefix(student.get("fee_due"))
+    reg = str(student.get("course_reg_status") or "").strip()
+    if (fee_num is not None and fee_num > 0) or reg.lower() in ("pending", "no", "incomplete", "not registered"):
+        points.append(f"Administrative item: Fee Due {student.get('fee_due') or '0'}, Course Reg: {reg or '—'}.")
+
+    points.append(
+        f"Parent engagement: {summary.get('messagesSent', 0)} message(s) sent, "
+        f"{summary.get('parentResponses', 0)} parent reply(s), {summary.get('counsellingNotes', 0)} counselling note(s)."
+    )
+
+    if att_num is not None and att_num < 75.0:
+        action = "Discuss an attendance recovery plan with the student and confirm parent acknowledgement."
+    elif m1 is not None and m2 is not None and m2 < m1:
+        action = "Review subjects where Mid-2 marks dropped and schedule a follow-up check-in in 2 weeks."
+    elif fee_num is not None and fee_num > 0:
+        action = "Remind the student/parent about clearing the pending fee due before exam registration deadlines."
+    else:
+        action = "Acknowledge steady progress and record any semester goals during the counselling session."
+
+    return {
+        "summary": f"Counselling brief for {student.get('name', 'Student')} ({student.get('roll_no', '')}).",
+        "focusPoints": points[:4],
+        "suggestedAction": action,
+        "provider": "built-in",
+    }
+
+
+def generate_counselling_brief(*, proctor: dict, student: dict, summary: dict, timeline: list[dict]) -> dict:
+    recent_events = [
+        {
+            "timestamp": ev.get("timestamp", ""),
+            "kind": ev.get("kind", ""),
+            "title": ev.get("title", ""),
+            "detail": str(ev.get("detail") or "")[:200],
+        }
+        for ev in (timeline or [])[:8]
+    ]
+    payload = {
+        "student": {
+            "name": student.get("name"),
+            "roll_no": student.get("roll_no"),
+            "mid1_marks": student.get("mid1_marks"),
+            "mid2_marks": student.get("mid2_marks"),
+            "semester_results": student.get("semester_results"),
+            "attendance": student.get("attendance"),
+            "fee_due": student.get("fee_due"),
+            "course_reg_status": student.get("course_reg_status"),
+        },
+        "engagementSummary": summary,
+        "recentTimeline": recent_events,
+    }
+    sys_inst = (
+        f"You are preparing a concise pre-counselling brief for university proctor {proctor.get('name', 'Proctor')}. "
+        "Use ONLY the provided student record and timeline facts. Never invent marks or events. "
+        'Return JSON: {"summary": "1 sentence overview", "focusPoints": ["3 to 4 concise bullet points"], "suggestedAction": "1 clear next step"}.'
+    )
+    user_prompt = json.dumps(payload)
+
+    raw = groq_chat(system_instruction=sys_inst, user_prompt=user_prompt, json_mode=True, timeout=12.0)
+    provider = "groq"
+    if not raw:
+        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if gemini_key:
+            try:
+                client = genai.Client(api_key=gemini_key)
+                resp = _generate_content_with_retry(
+                    client,
+                    model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=sys_inst,
+                        response_mime_type="application/json",
+                    ),
+                )
+                raw = (resp.text or "").strip()
+                provider = "gemini"
+            except Exception:
+                raw = None
+
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            focus = [str(x).strip() for x in (parsed.get("focusPoints") or []) if str(x).strip()][:4]
+            summary_txt = str(parsed.get("summary") or "").strip()
+            action_txt = str(parsed.get("suggestedAction") or "").strip()
+            if summary_txt and focus and action_txt:
+                return {
+                    "summary": summary_txt,
+                    "focusPoints": focus,
+                    "suggestedAction": action_txt,
+                    "provider": provider,
+                }
+        except Exception:
+            pass
+
+    return _deterministic_counselling_brief(student, summary, timeline)
