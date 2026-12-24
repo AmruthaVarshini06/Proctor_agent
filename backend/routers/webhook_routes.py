@@ -278,13 +278,12 @@ async def receive_sms_webhook(request: Request):
 
     expected_tok = str(config.android_sms_gateway_token or "").strip()
     if expected_tok:
-        provided = (
-            request.headers.get("authorization")
-            or request.headers.get("x-sms-token")
-            or request.query_params.get("token")
-            or ""
-        ).strip()
-        if provided != expected_tok:
+        candidates = {
+            (request.headers.get("authorization") or "").strip(),
+            (request.headers.get("x-sms-token") or "").strip(),
+            (request.query_params.get("token") or "").strip(),
+        }
+        if expected_tok not in candidates:
             raise HTTPException(status_code=401, detail="Invalid SMS webhook token.")
 
     ctype = (request.headers.get("content-type") or "").lower()
@@ -318,7 +317,13 @@ async def receive_sms_webhook(request: Request):
         or nested.get("text")
         or ""
     )
-    sender_phone = normalize_webhook_phone(str(raw_from))
+    raw_digits = re.sub(r"[^\d]", "", str(raw_from or ""))
+    if len(raw_digits) == 11 and raw_digits.startswith("0") and raw_digits[1] in "6789":
+        raw_digits = f"91{raw_digits[1:]}"
+    elif len(raw_digits) == 10 and raw_digits[0] in "6789":
+        raw_digits = f"91{raw_digits}"
+    sender_phone = f"+{raw_digits}" if raw_digits else ""
+    last10 = raw_digits[-10:] if len(raw_digits) >= 10 else ""
     text = str(raw_text or "").strip()
     if not sender_phone or not text:
         raise HTTPException(status_code=400, detail="Both sender phone ('from') and 'message' are required.")
@@ -354,16 +359,17 @@ async def receive_sms_webhook(request: Request):
         SELECT pr.id, pr.proctor_id, pr.poll_id, pr.student_id, pr.roll_no, pr.parent_phone, p.options_json
         FROM poll_recipients pr
         JOIN polls p ON p.id = pr.poll_id
-        WHERE pr.parent_phone = ? AND p.status IN ('sent', 'closed')
+        WHERE (pr.parent_phone = ? OR (? != '' AND pr.parent_phone LIKE ?))
+          AND p.status IN ('sent', 'closed')
         ORDER BY CASE WHEN p.status = 'sent' THEN 0 ELSE 1 END, pr.id DESC
         LIMIT 1
         """,
-        (sender_phone,),
+        (sender_phone, last10, f"%{last10}"),
     ).fetchone()
     if not target:
         matching_students = db.execute(
-            "SELECT id, proctor_id, roll_no FROM students WHERE parent_phone = ?",
-            (sender_phone,),
+            "SELECT id, proctor_id, roll_no FROM students WHERE parent_phone = ? OR (? != '' AND parent_phone LIKE ?)",
+            (sender_phone, last10, f"%{last10}"),
         ).fetchall()
         if not matching_students:
             return {"ok": True, "type": "ignored", "reason": "No matching student or active poll recipient."}
