@@ -1,14 +1,18 @@
 import asyncio
 import os
+import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 import httpx
 import uvicorn
 import websockets
 from fastapi import Request, Response, WebSocket, WebSocketDisconnect
 from backend.main import create_app
 
+ROOT_DIR = Path(__file__).resolve().parent
+APP_PATH = ROOT_DIR / "frontend" / "app.py"
 STREAMLIT_PORT = int(os.getenv("STREAMLIT_INTERNAL_PORT", "8501"))
 PUBLIC_PORT = int(os.getenv("PORT", "8000"))
 
@@ -29,12 +33,13 @@ HOP_BY_HOP = {
 def _start_streamlit() -> subprocess.Popen:
     env = os.environ.copy()
     env["API_BASE_URL"] = f"http://127.0.0.1:{PUBLIC_PORT}"
+    env["STREAMLIT_BROWSER_GATHER_USAGE_STATS"] = "false"
     cmd = [
         sys.executable,
         "-m",
         "streamlit",
         "run",
-        "frontend/app.py",
+        str(APP_PATH),
         "--server.port",
         str(STREAMLIT_PORT),
         "--server.address",
@@ -45,8 +50,21 @@ def _start_streamlit() -> subprocess.Popen:
         "false",
         "--server.enableXsrfProtection",
         "false",
+        "--browser.gatherUsageStats",
+        "false",
     ]
-    return subprocess.Popen(cmd, env=env)
+    return subprocess.Popen(cmd, env=env, cwd=str(ROOT_DIR), stdin=subprocess.DEVNULL)
+
+
+def _wait_for_port(host: str, port: int, timeout: float = 20.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                return True
+        except OSError:
+            time.sleep(0.3)
+    return False
 
 
 def build_combined_app():
@@ -116,23 +134,29 @@ def build_combined_app():
             k: v for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP and k.lower() != "host"
         }
         body = await request.body()
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.request(
-                method=request.method,
-                url=target_url,
-                headers=fwd_headers,
-                content=body,
+        try:
+            async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
+                resp = await client.request(
+                    method=request.method,
+                    url=target_url,
+                    headers=fwd_headers,
+                    content=body,
+                )
+            resp_headers = {k: v for k, v in resp.headers.items() if k.lower() not in HOP_BY_HOP}
+            return Response(content=resp.content, status_code=resp.status_code, headers=resp_headers)
+        except Exception as exc:
+            return Response(
+                content=f"Portal starting up, please refresh in a few seconds. ({exc})",
+                status_code=503,
+                media_type="text/plain",
             )
-        resp_headers = {k: v for k, v in resp.headers.items() if k.lower() not in HOP_BY_HOP}
-        return Response(content=resp.content, status_code=resp.status_code, headers=resp_headers)
 
     return app
 
 
 if __name__ == "__main__":
     st_proc = _start_streamlit()
-    # Give Streamlit a moment to bind 127.0.0.1:8501 before traffic arrives
-    time.sleep(2.0)
+    _wait_for_port("127.0.0.1", STREAMLIT_PORT, timeout=20.0)
     try:
         uvicorn.run(build_combined_app(), host="0.0.0.0", port=PUBLIC_PORT)
     finally:
