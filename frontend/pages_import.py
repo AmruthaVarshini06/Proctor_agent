@@ -88,16 +88,19 @@ def render_import_tab(client, ranges):
         with st.container(border=True):
             st.markdown('<div class="section-accent-title" style="margin-bottom:0.35rem;">2. Optional: Filter Specific Columns</div>', unsafe_allow_html=True)
             st.caption("Leave on Auto-Detect All to import every matching column in your file, or pick a preset / type an instruction to limit columns.")
-            preset_cols = st.columns(len(IMPORT_PRESETS))
-            for idx, (preset_label, preset_fields) in enumerate(IMPORT_PRESETS.items()):
-                if preset_cols[idx].button(preset_label, key=f"preset_{preset_label}", width="stretch"):
-                    st.session_state["import_selected_fields"] = list(preset_fields) if preset_fields else None
-                    if preset_fields:
-                        labels = ", ".join(ATTR_KEY_TO_LABEL.get(k, k) for k in preset_fields)
-                        st.session_state["import_assistant_msg"] = f"Filter active — extracting only: {labels}."
-                    else:
-                        st.session_state["import_assistant_msg"] = ""
-                    st.rerun()
+            preset_items = list(IMPORT_PRESETS.items())
+            for row_start in (0, 4):
+                row_items = preset_items[row_start : row_start + 4]
+                preset_cols = st.columns(len(row_items))
+                for idx, (preset_label, preset_fields) in enumerate(row_items):
+                    if preset_cols[idx].button(preset_label, key=f"preset_{preset_label}", width="stretch"):
+                        st.session_state["import_selected_fields"] = list(preset_fields) if preset_fields else None
+                        if preset_fields:
+                            labels = ", ".join(ATTR_KEY_TO_LABEL.get(k, k) for k in preset_fields)
+                            st.session_state["import_assistant_msg"] = f"Filter active — extracting only: {labels}."
+                        else:
+                            st.session_state["import_assistant_msg"] = ""
+                        st.rerun()
 
             with st.form("import_assistant_form", border=False, clear_on_submit=True):
                 ac1, ac2 = st.columns([3.2, 1.2])

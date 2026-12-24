@@ -234,9 +234,23 @@ CUSTOM_CSS = """
     border-bottom: 2px solid #f97316 !important;
   }
   [data-testid="stExpander"] {
-    border: 1px solid #bfdbfe !important;
+    border: 1px solid #dbeafe !important;
     border-radius: 12px !important;
     background: #ffffff !important;
+    overflow: hidden !important;
+  }
+  [data-testid="stExpander"] details,
+  [data-testid="stExpander"] summary {
+    background: #f8fbff !important;
+    color: #0f172a !important;
+  }
+  [data-testid="stDataFrame"] {
+    border: 1px solid #e2e8f0 !important;
+    border-radius: 10px !important;
+    overflow: hidden !important;
+  }
+  [data-testid="stAlert"] {
+    border-radius: 10px !important;
   }
   /* Aditya Blue multiselect tags instead of default Streamlit red */
   [data-baseweb="tag"] {

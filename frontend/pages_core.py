@@ -226,53 +226,63 @@ def render_students_tab(client, students, out_of_range_count):
             total_alerts = (rc.get("flagged", 0) + rc.get("followUps", 0) + rc.get("urgentReplies", 0))
             if total_alerts > 0:
                 has_urgent = bool(rc.get("urgentReplies", 0)) or any(f.get("overdue") for f in (radar.get("followUps") or []))
-                radar_title = (
-                    f"Proactive Risk Radar · {rc.get('flagged', 0)} Flagged · "
-                    f"{rc.get('followUps', 0)} Follow-Ups · {rc.get('urgentReplies', 0)} Urgent SMS"
-                )
-                with st.expander(radar_title, expanded=has_urgent):
-                    if radar.get("urgentReplies"):
-                        st.markdown("**Urgent Parent SMS Replies:**")
-                        for u in radar["urgentReplies"]:
-                            uc1, uc2 = st.columns([3.5, 1.0], vertical_alignment="center")
-                            uc1.error(f"**{u['rollNo']} — {u['name']}**: {u['message']} ({u['timestamp']})")
-                            if uc2.button("Open Timeline", key=f"radar_u_{u['rollNo']}", width="stretch"):
-                                st.session_state["timeline_roll"] = u["rollNo"]
-                                st.session_state["timeline_student_select"] = u["rollNo"]
-                                st.session_state["active_tab"] = "timeline"
-                                st.query_params["tab"] = "timeline"
-                                st.rerun()
+                with st.container(border=True):
+                    st.markdown(
+                        f"""
+                        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.45rem;">
+                          <div class="section-accent-title">Proactive Risk Radar</div>
+                          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+                            <span style="background:#fff7ed;color:#c2410c;border:1px solid #fed7aa;border-radius:999px;padding:0.15rem 0.65rem;font-size:0.74rem;font-weight:700;">Flagged: {rc.get('flagged', 0)}</span>
+                            <span style="background:#eff6ff;color:#0b5aa8;border:1px solid #bfdbfe;border-radius:999px;padding:0.15rem 0.65rem;font-size:0.74rem;font-weight:700;">Follow-Ups: {rc.get('followUps', 0)}</span>
+                            <span style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-radius:999px;padding:0.15rem 0.65rem;font-size:0.74rem;font-weight:700;">Urgent SMS: {rc.get('urgentReplies', 0)}</span>
+                          </div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                    with st.expander("View Flagged Students, Follow-Ups & Urgent Replies", expanded=has_urgent):
+                        if radar.get("urgentReplies"):
+                            st.markdown("**Urgent Parent SMS Replies:**")
+                            for u in radar["urgentReplies"]:
+                                uc1, uc2 = st.columns([3.5, 1.0], vertical_alignment="center")
+                                uc1.error(f"**{u['rollNo']} — {u['name']}**: {u['message']} ({u['timestamp']})")
+                                if uc2.button("Open Timeline", key=f"radar_u_{u['rollNo']}", width="stretch"):
+                                    st.session_state["timeline_roll"] = u["rollNo"]
+                                    st.session_state["timeline_student_select"] = u["rollNo"]
+                                    st.session_state["active_tab"] = "timeline"
+                                    st.query_params["tab"] = "timeline"
+                                    st.rerun()
 
-                    if radar.get("followUps"):
-                        st.markdown("**Upcoming / Overdue Counselling Follow-Ups:**")
-                        for f in radar["followUps"]:
-                            fc_a, fc_b = st.columns([3.5, 1.0], vertical_alignment="center")
-                            tag_txt = "OVERDUE" if f.get("overdue") else "Due Soon"
-                            msg_txt = f"**{f['rollNo']} — {f['name']}** · `{tag_txt}: {f['followUpDate']}` — {f['note']}"
-                            if f.get("overdue"):
-                                fc_a.warning(msg_txt)
-                            else:
-                                fc_a.info(msg_txt)
-                            if fc_b.button("Open Timeline", key=f"radar_f_{f['rollNo']}_{f['followUpDate']}", width="stretch"):
-                                st.session_state["timeline_roll"] = f["rollNo"]
-                                st.session_state["timeline_student_select"] = f["rollNo"]
-                                st.session_state["active_tab"] = "timeline"
-                                st.query_params["tab"] = "timeline"
-                                st.rerun()
+                        if radar.get("followUps"):
+                            st.markdown("**Upcoming / Overdue Counselling Follow-Ups:**")
+                            for f in radar["followUps"]:
+                                fc_a, fc_b = st.columns([3.5, 1.0], vertical_alignment="center")
+                                tag_txt = "OVERDUE" if f.get("overdue") else "Due Soon"
+                                msg_txt = f"**{f['rollNo']} — {f['name']}** · `{tag_txt}: {f['followUpDate']}` — {f['note']}"
+                                if f.get("overdue"):
+                                    fc_a.warning(msg_txt)
+                                else:
+                                    fc_a.info(msg_txt)
+                                if fc_b.button("Open Timeline", key=f"radar_f_{f['rollNo']}_{f['followUpDate']}", width="stretch"):
+                                    st.session_state["timeline_roll"] = f["rollNo"]
+                                    st.session_state["timeline_student_select"] = f["rollNo"]
+                                    st.session_state["active_tab"] = "timeline"
+                                    st.query_params["tab"] = "timeline"
+                                    st.rerun()
 
-                    if radar.get("flaggedStudents"):
-                        st.markdown("**Students Needing Attention (Marks Drop / Low Attendance / Fee / Reg):**")
-                        radar_df = pd.DataFrame(
-                            [
-                                {
-                                    "Roll No": fs["rollNo"],
-                                    "Student": fs["name"],
-                                    "Flags": " · ".join(fs["reasons"]),
-                                }
-                                for fs in radar["flaggedStudents"]
-                            ]
-                        )
-                        st.dataframe(radar_df, width="stretch", hide_index=True)
+                        if radar.get("flaggedStudents"):
+                            st.markdown("**Students Needing Attention (Marks Drop / Low Attendance / Fee / Reg):**")
+                            radar_df = pd.DataFrame(
+                                [
+                                    {
+                                        "Roll No": fs["rollNo"],
+                                        "Student": fs["name"],
+                                        "Flags": " · ".join(fs["reasons"]),
+                                    }
+                                    for fs in radar["flaggedStudents"]
+                                ]
+                            )
+                            st.dataframe(radar_df, width="stretch", hide_index=True)
         except ApiError:
             pass
 
