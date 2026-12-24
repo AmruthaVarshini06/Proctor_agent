@@ -338,10 +338,6 @@ def render_import_tab(client, ranges):
                     column_config={k: v for k, v in col_cfg.items() if k in edit_df.columns},
                     key="import_editor",
                 )
-                update_only = st.checkbox(
-                    "Update registered students only (skip unregistered roll numbers & log changes to Student Timeline)",
-                    value=(not has_biodata_in_file),
-                )
                 has_phones = any(str(r["record"].get("parent_phone") or "").strip() for r in ready_rows)
                 consent_ok = True
                 if has_phones:
@@ -360,7 +356,7 @@ def render_import_tab(client, ranges):
                         res = client.request(
                             "POST",
                             "/api/import/confirm",
-                            {"rows": rows_to_save, "consentConfirmed": consent_ok, "updateExistingOnly": update_only},
+                            {"rows": rows_to_save, "consentConfirmed": consent_ok, "updateExistingOnly": False},
                         )
                         skipped_msg = f" ({res['rejected']} unregistered/skipped)" if res.get("rejected") else ""
                         st.success(f"Saved {res['created']} new and updated {res['updated']} existing student(s){skipped_msg}!")

@@ -369,6 +369,19 @@ def render_students_tab(client, students, out_of_range_count):
         ]
 
         if filtered_students:
+            roster_view = st.radio(
+                "Roster View",
+                options=["bio", "academic", "all"],
+                format_func=lambda m: {
+                    "bio": "Bio-Data Only",
+                    "academic": "Academic & Status",
+                    "all": "All Columns",
+                }[m],
+                horizontal=True,
+                label_visibility="collapsed",
+                key="students_roster_view",
+            )
+
             optional_cols = [
                 ("Parent", "parent_name", ""),
                 ("Mid-1", "mid1_marks", "—"),
@@ -384,15 +397,29 @@ def render_students_tab(client, students, out_of_range_count):
                 if any(str(s.get(key) or "").strip() not in ("", "0") for s in filtered_students)
             ]
 
+            academic_keys = {"mid1_marks", "mid2_marks", "semester_results", "attendance", "fee_due", "course_reg_status"}
+            if roster_view == "bio":
+                shown_opt_cols = [(lbl, key, fb) for lbl, key, fb in active_opt_cols if key == "parent_name"]
+            elif roster_view == "academic":
+                shown_opt_cols = [(lbl, key, fb) for lbl, key, fb in active_opt_cols if key in academic_keys]
+            else:
+                shown_opt_cols = active_opt_cols
+
             rows_display = []
             for s in filtered_students:
-                row = {
-                    "Roll No": s["roll_no"],
-                    "Student Name": s["name"],
-                    "Phone (Masked)": s["parent_phone_masked"] or "—",
-                    "Status": _student_status(s),
-                }
-                for lbl, key, fallback in active_opt_cols:
+                if roster_view == "academic":
+                    row = {
+                        "Roll No": s["roll_no"],
+                        "Student Name": s["name"],
+                    }
+                else:
+                    row = {
+                        "Roll No": s["roll_no"],
+                        "Student Name": s["name"],
+                        "Phone (Masked)": s["parent_phone_masked"] or "—",
+                        "Status": _student_status(s),
+                    }
+                for lbl, key, fallback in shown_opt_cols:
                     row[lbl] = s.get(key) or fallback
                 rows_display.append(row)
 
