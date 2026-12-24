@@ -126,6 +126,39 @@ def list_ranges(request: Request, proctor: dict = Depends(get_current_proctor)):
     }
 
 
+def _check_range_conflicts(db, parsed: dict, proctor_id: int, exclude_range_id: int | None = None) -> None:
+    if exclude_range_id is None:
+        own_ranges = db.execute("SELECT * FROM roll_ranges WHERE proctor_id = ?", (proctor_id,)).fetchall()
+    else:
+        own_ranges = db.execute(
+            "SELECT * FROM roll_ranges WHERE proctor_id = ? AND id != ?",
+            (proctor_id, exclude_range_id),
+        ).fetchall()
+    own_overlap = ranges_overlap(parsed, own_ranges)
+    if own_overlap:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Overlaps existing range {format_roll_number(own_overlap['prefix'], own_overlap['start_serial'])}–{format_roll_number(own_overlap['prefix'], own_overlap['end_serial'])}.",
+        )
+
+    other_ranges = db.execute(
+        """
+        SELECT r.*, p.name AS proctor_name
+        FROM roll_ranges r
+        JOIN proctors p ON p.id = r.proctor_id
+        WHERE r.proctor_id != ? AND LOWER(p.email) NOT IN ('harika@adityauniversity.in', 'vikram.nair@adityauniversity.in', 'demo@adityauniversity.in')
+        """,
+        (proctor_id,),
+    ).fetchall()
+    other_overlap = ranges_overlap(parsed, other_ranges)
+    if other_overlap:
+        r_str = f"{format_roll_number(other_overlap['prefix'], other_overlap['start_serial'])}–{format_roll_number(other_overlap['prefix'], other_overlap['end_serial'])}"
+        raise HTTPException(
+            status_code=409,
+            detail=f"Roll range {r_str} is already allotted to another proctor ({other_overlap['proctor_name']}).",
+        )
+
+
 @router.post("/ranges", status_code=201)
 def add_range(body: RangeBody, request: Request, proctor: dict = Depends(get_current_proctor)):
     db = request.app.state.db
@@ -133,13 +166,7 @@ def add_range(body: RangeBody, request: Request, proctor: dict = Depends(get_cur
     if not parsed["valid"]:
         raise HTTPException(status_code=400, detail=parsed["error"])
 
-    existing = db.execute("SELECT * FROM roll_ranges WHERE proctor_id = ?", (proctor["id"],)).fetchall()
-    overlap = ranges_overlap(parsed, existing)
-    if overlap:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Overlaps existing range {format_roll_number(overlap['prefix'], overlap['start_serial'])}–{format_roll_number(overlap['prefix'], overlap['end_serial'])}.",
-        )
+    _check_range_conflicts(db, parsed, proctor["id"])
 
     with db:
         db.execute(
@@ -177,16 +204,7 @@ def edit_range(range_id: int, body: RangeBody, request: Request, proctor: dict =
     if not parsed["valid"]:
         raise HTTPException(status_code=400, detail=parsed["error"])
 
-    others = db.execute(
-        "SELECT * FROM roll_ranges WHERE proctor_id = ? AND id != ?",
-        (proctor["id"], range_id),
-    ).fetchall()
-    overlap = ranges_overlap(parsed, others)
-    if overlap:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Overlaps existing range {format_roll_number(overlap['prefix'], overlap['start_serial'])}–{format_roll_number(overlap['prefix'], overlap['end_serial'])}.",
-        )
+    _check_range_conflicts(db, parsed, proctor["id"], exclude_range_id=range_id)
 
     with db:
         db.execute(

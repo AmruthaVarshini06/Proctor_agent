@@ -116,7 +116,8 @@ def render_auth_screen(get_client):
           }
           .block-container {
             position: relative;
-            z-index: 2;
+            z-index: 10 !important;
+            padding-bottom: 135px !important;
           }
         </style>
         """,
