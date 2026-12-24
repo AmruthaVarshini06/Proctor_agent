@@ -358,11 +358,15 @@ def render_import_tab(client, ranges):
                             "/api/import/confirm",
                             {"rows": rows_to_save, "consentConfirmed": consent_ok, "updateExistingOnly": False},
                         )
-                        skipped_msg = f" ({res['rejected']} unregistered/skipped)" if res.get("rejected") else ""
-                        st.success(f"Saved {res['created']} new and updated {res['updated']} existing student(s){skipped_msg}!")
+                        skipped_msg = f" ({res['rejected']} skipped)" if res.get("rejected") else ""
+                        st.session_state["import_success_msg"] = (
+                            f"Saved {res['created']} new and updated {res['updated']} existing student(s){skipped_msg}!"
+                        )
                         st.session_state["import_preview"] = None
                         st.session_state["import_assistant_msg"] = ""
                         st.session_state["import_selected_fields"] = None
+                        st.session_state["active_tab"] = "students"
+                        st.query_params["tab"] = "students"
                         st.rerun()
                     except ApiError as exc:
                         st.error(str(exc))

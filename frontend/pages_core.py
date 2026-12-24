@@ -219,6 +219,9 @@ def render_students_tab(client, students, out_of_range_count):
     if out_of_range_count:
         st.warning(f"{out_of_range_count} student record(s) outside your current roll ranges are hidden automatically.")
 
+    if st.session_state.get("import_success_msg"):
+        st.success(st.session_state.pop("import_success_msg"))
+
     if students:
         try:
             radar = client.request("GET", "/api/proctor/risk-radar")
@@ -371,11 +374,11 @@ def render_students_tab(client, students, out_of_range_count):
         if filtered_students:
             roster_view = st.radio(
                 "Roster View",
-                options=["bio", "academic", "all"],
+                options=["all", "bio", "academic"],
                 format_func=lambda m: {
+                    "all": "All Columns",
                     "bio": "Bio-Data Only",
                     "academic": "Academic & Status",
-                    "all": "All Columns",
                 }[m],
                 horizontal=True,
                 label_visibility="collapsed",
