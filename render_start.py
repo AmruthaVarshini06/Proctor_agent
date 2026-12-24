@@ -72,19 +72,18 @@ def build_combined_app():
 
     @app.websocket("/{full_path:path}")
     async def proxy_ws(websocket: WebSocket, full_path: str):
-        await websocket.accept()
         qs = websocket.url.query
         target_url = f"ws://127.0.0.1:{STREAMLIT_PORT}/{full_path}"
         if qs:
             target_url = f"{target_url}?{qs}"
 
-        subprotocols = websocket.headers.get("sec-websocket-protocol")
-        extra_headers = {}
-        if subprotocols:
-            extra_headers["Sec-WebSocket-Protocol"] = subprotocols
+        raw_sub = websocket.headers.get("sec-websocket-protocol") or ""
+        subproto_list = [s.strip() for s in raw_sub.split(",") if s.strip()] or None
 
         try:
-            async with websockets.connect(target_url, additional_headers=extra_headers or None) as upstream:
+            async with websockets.connect(target_url, subprotocols=subproto_list, max_size=None) as upstream:
+                await websocket.accept(subprotocol=upstream.subprotocol)
+
                 async def _client_to_upstream():
                     try:
                         while True:
@@ -116,8 +115,6 @@ def build_combined_app():
                     return_when=asyncio.FIRST_COMPLETED,
                 )
         except Exception:
-            pass
-        finally:
             try:
                 await websocket.close()
             except Exception:
