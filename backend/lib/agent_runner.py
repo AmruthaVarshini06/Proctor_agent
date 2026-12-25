@@ -193,13 +193,13 @@ def _is_transient_gemini_error(exc: Exception) -> bool:
 
 
 def _generate_content_with_retry(client: genai.Client, *, model: str, contents: Any, config: types.GenerateContentConfig) -> Any:
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             return client.models.generate_content(model=model, contents=contents, config=config)
         except Exception as exc:
-            if not _is_transient_gemini_error(exc) or attempt == 2:
+            if not _is_transient_gemini_error(exc) or attempt == 1:
                 raise
-            time.sleep(0.8 * (attempt + 1))
+            time.sleep(0.4)
 
 
 def _run_agent_with_groq(db: sqlite3.Connection, proctor: dict, clean_task: str) -> dict | None:
@@ -211,7 +211,7 @@ def _run_agent_with_groq(db: sqlite3.Connection, proctor: dict, clean_task: str)
         '3. {"action": "clarify", "args": {}, "reply": "..."}\n'
         "For polls: write a direct parent-facing question (never 'Create a poll...'), and keep each option <= 20 characters."
     )
-    raw = groq_chat(system_instruction=system_instruction, user_prompt=clean_task, json_mode=True)
+    raw = groq_chat(system_instruction=system_instruction, user_prompt=clean_task, json_mode=True, timeout=8.0)
     if not raw:
         return None
     try:
@@ -285,11 +285,13 @@ def run_proctor_agent(
     if not clean_task:
         return {"ok": False, "status": "invalid", "error": "Please enter a task for the agent."}
 
-    key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
-    if not key and not generate_fn:
+    if not generate_fn and os.getenv("GROQ_API_KEY", "").strip():
         groq_res = _run_agent_with_groq(db, proctor, clean_task)
         if groq_res:
             return groq_res
+
+    key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
+    if not key and not generate_fn:
         fb = _deterministic_agent_fallback(db, proctor, clean_task)
         if fb:
             return fb
@@ -306,7 +308,7 @@ def run_proctor_agent(
     executed_calls = []
     created_drafts = []
     created_polls = []
-    client = None if generate_fn else genai.Client(api_key=key)
+    client = None if generate_fn else genai.Client(api_key=key, http_options={"timeout": 10000})
 
     try:
         final_reply = ""
@@ -440,15 +442,17 @@ def translate_draft_with_gemini(
         "Do not add new curly braces or translate placeholder names. Output only the translated template text."
     )
 
-    key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
-    if not key and not generate_fn:
-        groq_text = groq_chat(system_instruction=system_instruction, user_prompt=template_text)
+    if not generate_fn and os.getenv("GROQ_API_KEY", "").strip():
+        groq_text = groq_chat(system_instruction=system_instruction, user_prompt=template_text, timeout=8.0)
         if groq_text:
             clean_groq = groq_text.strip()
             placeholder_check = verify_translation_placeholders(template_text, clean_groq)
             template_check = validate_draft_template(clean_groq, owned_students or [])
             if placeholder_check["valid"] and template_check["valid"]:
                 return {"ok": True, "translatedText": clean_groq, "targetLanguage": target_language}
+
+    key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
+    if not key and not generate_fn:
         return {"ok": False, "error": "GEMINI_API_KEY is not configured."}
 
     try:
