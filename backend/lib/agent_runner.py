@@ -189,7 +189,7 @@ def _deterministic_agent_fallback(db: sqlite3.Connection, proctor: dict, task: s
 
 def _is_transient_gemini_error(exc: Exception) -> bool:
     msg_upper = str(exc).upper()
-    return any(tok in msg_upper for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "TIMEOUT"))
+    return any(tok in msg_upper for tok in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "429", "RESOURCE_EXHAUSTED", "TIMEOUT"))
 
 
 def _generate_content_with_retry(client: genai.Client, *, model: str, contents: Any, config: types.GenerateContentConfig) -> Any:
@@ -380,11 +380,10 @@ def run_proctor_agent(
             groq_res = _run_agent_with_groq(db, proctor, clean_task)
             if groq_res:
                 return groq_res
-        err_str = str(exc) or ""
-        if any(tok in err_str.upper() for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "TIMEOUT")):
             fb = _deterministic_agent_fallback(db, proctor, clean_task)
             if fb:
                 return fb
+        err_str = str(exc) or ""
         return {
             "ok": False,
             "status": "failed",
