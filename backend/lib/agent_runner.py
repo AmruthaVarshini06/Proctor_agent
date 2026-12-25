@@ -143,11 +143,32 @@ def _deterministic_agent_fallback(db: sqlite3.Connection, proctor: dict, task: s
     if "course" in lower or "reg" in lower:
         parts.append("Course Reg: {course_reg_status}")
 
-    if not parts:
-        parts.append("Mid-2 Marks: {mid2_marks}, Attendance: {attendance}")
+    if parts:
+        template = "Academic update for {student_name} ({roll_no}) — " + ", ".join(parts) + "."
+        title = "Academic Update"
+    elif any(w in lower for w in ("ptm", "meeting", "counselling", "session", "visit", "saturday")):
+        template = (
+            "Dear {parent_name}, you are invited for a Parent-Proctor meeting regarding "
+            "{student_name} ({roll_no}). Please let us know your availability."
+        )
+        title = "Parent-Proctor Meeting Invite"
+    elif any(w in lower for w in ("test", "receiv", "confirm")):
+        template = (
+            "Dear {parent_name}, this is a test update for {student_name} ({roll_no}). "
+            "Kindly reply to confirm receipt."
+        )
+        title = "Test Message Confirmation"
+    else:
+        cleaned = re.sub(
+            r"^(?:please\s+)?(?:create|make|draft|write|send)\s+(?:a\s+|an\s+)?(?:message\s+)?(?:draft\s+)?(?:for|about|on|regarding|to|saying)?\s*",
+            "",
+            task.strip(),
+            flags=re.IGNORECASE,
+        ).strip(" .:-")
+        topic = cleaned or "important university update"
+        template = f"Dear {{parent_name}}, update for {{student_name}} ({{roll_no}}): {topic}."
+        title = (cleaned[:50].capitalize() if cleaned else "Parent Update")
 
-    template = "Academic update for {student_name} ({roll_no}) — " + ", ".join(parts) + "."
-    title = task.strip()[:60] or "Parent Update"
     res = execute_locked_agent_tool(
         db=db,
         proctor=proctor,
@@ -207,6 +228,20 @@ def _run_agent_with_groq(db: sqlite3.Connection, proctor: dict, clean_task: str)
     if action in ("create_message_draft", "create_poll_draft"):
         if args.get("recipientFilter") == "reg_pending":
             args["recipientFilter"] = "course_pending"
+        if action == "create_message_draft":
+            tpl = str(args.get("templateText") or "").strip()
+            allowed_set = set(WHITELISTED_PLACEHOLDERS)
+            tpl = re.sub(
+                r"\{([a-zA-Z0-9_]+)\}",
+                lambda m: m.group(0) if m.group(1) in allowed_set else m.group(1),
+                tpl,
+            )
+            p_name = str((proctor or {}).get("name") or "Proctor").strip()
+            p_dept = str((proctor or {}).get("department") or "Department").strip()
+            if tpl and not tpl.lower().startswith("from "):
+                tpl = f"From {p_name}, {p_dept}: {tpl}"
+            args["templateText"] = tpl
+            args["title"] = str(args.get("title") or "Parent Update").strip()[:80] or "Parent Update"
         if action == "create_poll_draft" and isinstance(args.get("options"), list):
             args["options"] = [str(o).strip()[:20] for o in args["options"] if str(o).strip()][:10]
         tool_result = execute_locked_agent_tool(
