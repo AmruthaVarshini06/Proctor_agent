@@ -75,10 +75,24 @@ def _infer_poll_question_and_options(task: str) -> tuple[str, list[str]]:
             ["Completed", "In Progress", "Need Guidance", "Facing Issue"],
         )
 
-    question = raw[:280]
-    if not question.endswith("?"):
-        question = f"{question}?"
-    return question, ["Yes", "No", "Need Call"]
+    if any(w in lower for w in ("receiv", "got", "test message", "delivered")):
+        return (
+            "Did you receive the test message from the proctor?",
+            ["Yes", "No", "Need Call"],
+        )
+
+    cleaned = re.sub(
+        r"^(?:please\s+)?(?:create|make|draft|send|start|conduct)\s+(?:a\s+|an\s+)?(?:poll|survey|vote)\s+(?:on|about|for|regarding|asking)?\s*",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    ).strip(" .:-")
+    if cleaned:
+        cleaned = cleaned[0].upper() + cleaned[1:]
+        question = cleaned if cleaned.endswith("?") else f"Please confirm: {cleaned}?"
+    else:
+        question = "Please share your response?"
+    return question[:280], ["Yes", "No", "Need Call"]
 
 
 def _deterministic_agent_fallback(db: sqlite3.Connection, proctor: dict, task: str) -> dict | None:
@@ -171,9 +185,10 @@ def _run_agent_with_groq(db: sqlite3.Connection, proctor: dict, clean_task: str)
     system_instruction = (
         build_agent_system_instruction(proctor)
         + "\n\nRespond ONLY with a single JSON object in one of these exact shapes:\n"
-        '1. {"action": "create_message_draft", "args": {"title": "...", "templateText": "...", "recipientFilter": "all|low_attendance|fee_due|reg_pending"}, "reply": "..."}\n'
-        '2. {"action": "create_poll_draft", "args": {"question": "...", "options": ["Option 1", "Option 2"], "recipientFilter": "all|low_attendance|fee_due|reg_pending"}, "reply": "..."}\n'
-        '3. {"action": "clarify", "args": {}, "reply": "..."}'
+        '1. {"action": "create_message_draft", "args": {"title": "...", "templateText": "...", "recipientFilter": "all|low_attendance|fee_due|course_pending"}, "reply": "..."}\n'
+        '2. {"action": "create_poll_draft", "args": {"question": "A clear direct question to parents?", "options": ["Yes", "No"], "recipientFilter": "all|low_attendance|fee_due|course_pending"}, "reply": "..."}\n'
+        '3. {"action": "clarify", "args": {}, "reply": "..."}\n'
+        "For polls: write a direct parent-facing question (never 'Create a poll...'), and keep each option <= 20 characters."
     )
     raw = groq_chat(system_instruction=system_instruction, user_prompt=clean_task, json_mode=True)
     if not raw:
@@ -186,12 +201,16 @@ def _run_agent_with_groq(db: sqlite3.Connection, proctor: dict, clean_task: str)
         return None
 
     action = str(parsed.get("action") or "").strip()
-    args = parsed.get("args") if isinstance(parsed.get("args"), dict) else {}
+    args = dict(parsed.get("args")) if isinstance(parsed.get("args"), dict) else {}
     reply = str(parsed.get("reply") or "").strip()
 
     if action in ("create_message_draft", "create_poll_draft"):
+        if args.get("recipientFilter") == "reg_pending":
+            args["recipientFilter"] = "course_pending"
+        if action == "create_poll_draft" and isinstance(args.get("options"), list):
+            args["options"] = [str(o).strip()[:20] for o in args["options"] if str(o).strip()][:10]
         tool_result = execute_locked_agent_tool(
-            db=db, proctor=proctor, tool_name=action, args=dict(args)
+            db=db, proctor=proctor, tool_name=action, args=args
         )
         created_drafts = [tool_result["draft"]] if action == "create_message_draft" and tool_result.get("ok") and tool_result.get("draft") else []
         created_polls = [tool_result["poll"]] if action == "create_poll_draft" and tool_result.get("ok") and tool_result.get("poll") else []
